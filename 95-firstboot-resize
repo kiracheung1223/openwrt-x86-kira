@@ -1,0 +1,95 @@
+#!/bin/sh
+# One-shot: grow the root partition and its ext4 to fill the disk.
+# Runs from /etc/uci-defaults on boot; it is deleted only when it exits 0.
+
+LOG=/root/firstboot-resize.log
+STATE=/etc/firstboot-resize.rebooted
+MARGIN=32768	# sectors (16 MiB): less free space than this counts as "already full"
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+run() { log "+ $*"; "$@" >> "$LOG" 2>&1; }
+done_ok() { rm -f "$STATE"; log "done: $*"; sync; exit 0; }
+give_up() { log "skipped: $*"; sync; exit 0; }
+retry() { log "failed, will retry on next boot: $*"; sync; exit 1; }
+
+log "=== firstboot-resize start ==="
+
+for t in parted partx resize2fs; do
+	command -v "$t" >/dev/null 2>&1 || give_up "missing tool $t"
+done
+
+# 1. root partition from the kernel's root=PARTUUID=..., cross-checked with the mounted /
+PARTUUID=$(sed -n 's/.*root=PARTUUID=\([^ ]*\).*/\1/p' /proc/cmdline | tr 'A-Z' 'a-z')
+PART=
+if [ -n "$PARTUUID" ]; then
+	for u in /sys/class/block/*/uevent; do
+		if grep -qi "^PARTUUID=$PARTUUID\$" "$u" 2>/dev/null; then
+			PART=$(basename "$(dirname "$u")"); break
+		fi
+	done
+	if [ -z "$PART" ] && command -v blkid >/dev/null 2>&1; then
+		PART=$(blkid | grep -i "PARTUUID=\"$PARTUUID\"" | head -n1 | cut -d: -f1)
+		PART=${PART#/dev/}
+	fi
+fi
+MM=$(awk '$5=="/"{print $3}' /proc/self/mountinfo | tail -n1)
+MPART=$(basename "$(readlink -f "/sys/dev/block/$MM" 2>/dev/null)" 2>/dev/null)
+[ -z "$PART" ] && PART=$MPART
+[ -n "$PART" ] && [ -e "/sys/class/block/$PART/partition" ] || give_up "cannot find root partition (PARTUUID=$PARTUUID)"
+[ -z "$MPART" ] || [ "$MPART" = "$PART" ] || give_up "root PARTUUID is $PART but / is mounted from $MPART"
+
+DISK=$(basename "$(readlink -f "/sys/class/block/$PART/..")")
+PNUM=$(cat "/sys/class/block/$PART/partition")
+FSTYPE=$(awk '$5=="/"{for(i=1;i<=NF;i++) if($i=="-"){print $(i+1)}}' /proc/self/mountinfo | tail -n1)
+[ -b "/dev/$DISK" ] && [ -b "/dev/$PART" ] || give_up "no block device for $DISK / $PART"
+[ "$FSTYPE" = ext4 ] || give_up "root filesystem is $FSTYPE, not ext4"
+[ "$(cat "/sys/block/$DISK/queue/logical_block_size")" = 512 ] || give_up "sector size is not 512"
+
+sizes() {
+	DSIZE=$(cat "/sys/block/$DISK/size")
+	PSTART=$(cat "/sys/class/block/$PART/start")
+	PSIZE=$(cat "/sys/class/block/$PART/size")
+	PEND=$((PSTART + PSIZE))
+	FREE=$((DSIZE - PEND))
+}
+sizes
+log "root=/dev/$PART (partition $PNUM of /dev/$DISK, PARTUUID=$PARTUUID) disk=$DSIZE sectors, partition ends at $PEND, free after=$FREE"
+
+# the root partition must be the last one on the disk
+for p in /sys/block/"$DISK"/"$DISK"*; do
+	[ -e "$p/start" ] || continue
+	[ "$(cat "$p/start")" -gt "$PSTART" ] && give_up "$(basename "$p") lies after the root partition; not touching the layout"
+done
+
+if [ "$FREE" -gt "$MARGIN" ]; then
+	# 2. move the backup GPT to the end of the disk
+	run parted -s -f "/dev/$DISK" print || retry "parted could not fix the GPT"
+	# 3. grow the root partition to the end
+	run parted -s "/dev/$DISK" resizepart "$PNUM" 100% ||
+		{ log "+ parted ---pretend-input-tty resizepart (answering Yes)";
+		  echo Yes | parted ---pretend-input-tty "/dev/$DISK" resizepart "$PNUM" 100% >> "$LOG" 2>&1; } ||
+		retry "parted could not resize partition $PNUM"
+	# 4. tell the running kernel
+	run partx -u -n "$PNUM" "/dev/$DISK"
+	OLD=$PSIZE
+	sizes
+	if [ "$PSIZE" -le "$OLD" ]; then
+		if [ ! -e "$STATE" ]; then
+			touch "$STATE"
+			log "kernel still sees the old partition size; rebooting once to pick up the new table"
+			sync
+			reboot
+			exit 1
+		fi
+		rm -f "$STATE"
+		give_up "kernel did not pick up the new partition size even after a reboot"
+	fi
+	log "partition grown: $OLD -> $PSIZE sectors"
+else
+	log "partition already fills the disk"
+fi
+
+# 5. grow ext4 online (a no-op when it already fills the partition)
+run resize2fs "/dev/$PART" || retry "resize2fs failed"
+log "$(df -h / | tail -n1)"
+done_ok "root is /dev/$PART, $((PSIZE / 2048)) MiB"
