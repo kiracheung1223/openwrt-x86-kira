@@ -1,0 +1,32 @@
+#!/bin/sh /etc/rc.common
+# /etc/init.d/oc-postboot - run the OpenClash post-boot verification once per boot, and keep a small persistent
+# boot history: /root/oc-boot-history.log (one line per boot/clean shutdown) and /root/oc-last-shutdown.log
+# (syslog tail at the last clean shutdown). A boot line with prev=UNCLEAN means power loss, a hang or a panic.
+
+START=99
+STOP=01
+USE_PROCD=1
+HIST=/root/oc-boot-history.log
+
+start_service() {
+    # only at boot, not on manual "start"/"restart"
+    [ -f /tmp/oc-postboot.done ] && return 0
+    touch /tmp/oc-postboot.done
+    prev=UNCLEAN
+    [ "$(tail -n 1 "$HIST" 2>/dev/null | cut -d' ' -f1)" = shutdown ] && prev=clean
+    [ -s "$HIST" ] || prev=unknown
+    rr=$(dmesg | sed -n 's/.*reset_reason *: *//p' | head -n 1)
+    echo "boot $(date '+%F %T') (clock may be unsynced) prev=$prev reset_reason=${rr:-n/a}" >>"$HIST"
+    tail -n 200 "$HIST" >"$HIST.tmp" && mv -f "$HIST.tmp" "$HIST"
+    procd_open_instance
+    procd_set_param command /bin/sh -c 'sleep 30; exec /usr/bin/oc-healthcheck --boot'
+    procd_set_param stdout 0
+    procd_set_param stderr 0
+    procd_close_instance
+}
+
+stop_service() {
+    # rc.d K01 at reboot/poweroff; a manual "stop" writes the same marker
+    logread 2>/dev/null | tail -n 200 >/root/oc-last-shutdown.log
+    echo "shutdown $(date '+%F %T') uptime=$(cut -d' ' -f1 /proc/uptime)s" >>"$HIST"
+}

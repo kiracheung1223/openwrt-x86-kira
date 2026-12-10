@@ -1,0 +1,63 @@
+#!/bin/sh
+# One-shot (uci-defaults): map the ports this box really has, so one image fits 1- to 6-port x86 routers.
+# Wired ports are ordered by kernel name (eth0, eth1, ...): eth0 = WAN (DHCP + DHCPv6), all others = LAN bridge
+# br-lan at 192.168.5.1/24. With a single port, eth0 becomes LAN so LuCI stays reachable; set WAN up later.
+# Override: put WAN=<ifname> (or WAN= for no WAN) and/or LAN_IP=<addr> into /etc/nic-layout before the first boot.
+
+LOG=/root/firstboot-nic.log
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+
+nics=$(for d in /sys/class/net/eth*; do
+	[ -e "$d/device" ] || continue
+	{ [ -e "$d/wireless" ] || [ -e "$d/phy80211" ]; } && continue
+	n=${d##*/}; echo "${n#eth} $n"
+done | sort -n | cut -d' ' -f2 | tr '\n' ' ')
+set -- $nics
+count=$#
+if [ "$count" = 0 ]; then
+	log "no wired ethX port found; network config left as generated"
+	exit 0
+fi
+
+WAN_SET=0
+LAN_IP=192.168.5.1
+if [ -f /etc/nic-layout ]; then
+	grep -q '^WAN=' /etc/nic-layout && WAN_SET=1
+	. /etc/nic-layout
+fi
+[ "$WAN_SET" = 1 ] || { if [ "$count" -ge 2 ]; then WAN=$1; else WAN=; fi; }
+LAN=
+for n in $nics; do [ "$n" = "$WAN" ] || LAN="$LAN $n"; done
+
+dev=$(uci -q show network | sed -n "s/^network\.\([^.]*\)\.name='br-lan'$/\1/p" | head -n 1)
+if [ -z "$dev" ]; then
+	dev=$(uci add network device)
+	uci set network."$dev".name=br-lan
+	uci set network."$dev".type=bridge
+fi
+uci -q delete network."$dev".ports
+for p in $LAN; do uci add_list network."$dev".ports="$p"; done
+uci set network.lan=interface
+uci set network.lan.device=br-lan
+uci set network.lan.proto=static
+uci set network.lan.ipaddr="$LAN_IP"
+uci set network.lan.netmask=255.255.255.0
+
+if [ -n "$WAN" ]; then
+	uci set network.wan=interface
+	uci set network.wan.device="$WAN"
+	uci -q get network.wan.proto >/dev/null || uci set network.wan.proto=dhcp
+	uci -q delete network.wan.disabled
+	uci set network.wan6=interface
+	uci set network.wan6.device="$WAN"
+	uci -q get network.wan6.proto >/dev/null || uci set network.wan6.proto=dhcpv6
+	uci -q delete network.wan6.disabled
+else
+	uci -q get network.wan >/dev/null && uci set network.wan.disabled=1
+	uci -q get network.wan6 >/dev/null && uci set network.wan6.disabled=1
+fi
+uci commit network
+
+drivers=$(for n in $nics; do printf '%s=%s ' "$n" "$(basename "$(readlink -f "/sys/class/net/$n/device/driver")" 2>/dev/null)"; done)
+log "ports: $drivers| WAN=${WAN:-none} LAN=${LAN# } at $LAN_IP"
+exit 0

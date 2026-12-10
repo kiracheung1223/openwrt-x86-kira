@@ -1,0 +1,73 @@
+# /etc/openclash/custom/oc-kira.conf - parameters for the oc-kira OpenClash overwrite, oc-healthcheck and verify.sh.
+# Sourced as sh. Empty or unset values use the defaults shown. Regexes are Ruby, case-insensitive, matched on node names.
+
+# --- features (1 = on, 0 = off) ---
+OCK_DNS=1             # encrypted DNS only + CN DoH nameserver-policy for OCK_DIRECT_DOMAINS
+OCK_US=1              # "US auto" url-test group as the default exit for the main/catch-all groups
+OCK_AI=1              # "AI US" fallback group + MetaCubeX AI rule-sets above subscription rules
+OCK_AI_QUIC_BLOCK=1   # reject UDP/443 for AI domains
+OCK_NF=1              # "Netflix HK" url-test group as first choice of the subscription Netflix group
+OCK_CN_APPS=1         # WeChat/Tencent, Douyin, Bilibili, geosite cn and CN IP literals DIRECT
+OCK_P2P=1             # Xunlei, public/PT trackers and BT ports DIRECT
+OCK_SNIFFER=1         # make sure the domain sniffer is on (apply.sh also sets uci enable_meta_sniffer=1)
+OCK_IPV6_OFF=1        # ipv6: false in core and DNS, dnsmasq filter_aaaa=1
+OCK_LAN_IPV6_OFF=1    # with --cleanup: LAN RA/DHCPv6/NDP and odhcpd off; set 0 when LAN hosts need IPv6 (default: OCK_IPV6_OFF)
+
+# --- node matching ---
+OCK_US_RE='美国|🇺🇸|🇺🇲|\bUS\b|\bUSA\b|United ?States'
+OCK_HK_RE='香港|🇭🇰|\bHK\b|Hong ?Kong'
+OCK_EXCLUDE_RE='套餐|订阅|到期|重置|剩余|流量|官网|过期|expire|traffic'
+# AI fallback order: comma-separated substrings of node names, best exit first (prefer a non-hosting/ISP ASN).
+# Unlisted US nodes follow in subscription order. Empty = subscription order.
+OCK_AI_ORDER=''
+
+# --- group names / matching (change only if your subscription differs) ---
+OCK_US_GROUP='🇺🇸 美国自动'
+OCK_AI_GROUP='🤖 AI 美国'
+OCK_NF_GROUP='🇭🇰 奈飞香港优选'
+OCK_NF_MATCH='奈飞|Netflix'
+OCK_MAIN_RE='节点选择|^Proxy$|^PROXY$'
+OCK_AI_GROUP_RE='ChatGPT|Claude|Gemini|Copilot|OpenAI|AI'
+OCK_BILI_GROUP_RE='哔哩哔哩|bilibili'
+
+# --- probes / timings ---
+OCK_AI_URL='https://api.openai.com/v1/models'
+OCK_AI_EXPECT=401
+OCK_AI_INTERVAL=300
+OCK_AI_TIMEOUT=4000   # ms per probe; a slow node is failed over instead of waiting the 5 s core default
+OCK_US_INTERVAL=180
+OCK_US_TOLERANCE=100
+OCK_US_TIMEOUT=3000
+OCK_NF_URL='https://www.netflix.com/title/80018499'
+OCK_NF_INTERVAL=180
+OCK_NF_TOLERANCE=80
+
+# --- DNS ---
+OCK_CN_DOH='https://doh.pub/dns-query https://dns.alidns.com/dns-query'
+OCK_BOOT_DOH='https://223.5.5.5/dns-query https://1.12.12.12/dns-query'
+OCK_AI_DOH='https://1.1.1.1/dns-query https://8.8.8.8/dns-query'
+# Extra AI domains routed to the AI group besides the MetaCubeX AI sets (empty = built-in list in the overwrite)
+# OCK_AI_DOMAINS='openai.com chatgpt.com anthropic.com claude.ai gemini.google.com ...'
+OCK_DIRECT_DOMAINS='xiaohongshu.com xhscdn.com xhscdn.net xhslink.com xiaohongshu.net xhs.cn fengkongcloud.com'
+
+# --- P2P / CN ---
+OCK_BT_PORTS='6881-6999 51413'
+OCK_TRACKER_PORTS='6969 1337 2710'
+OCK_CN_IP_CIDR='203.205.128.0/17'
+OCK_META_URL='https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/'
+
+# --- maintenance schedule (apply.sh --maintenance) ---
+# openclash-autoupdate cron line; empty = "0 3 * * 6", moved to "15 <next free hour>" when a reboot job
+# (root crontab or GL.iNet's gl_timer) fires in that hour on Saturdays
+# OCK_AU_CRON='0 3 * * 6'
+
+# --- verification (verify.sh / oc-healthcheck) ---
+OCK_EXPECT_COUNTRY=US
+OCK_NF_REGION=hk
+OCK_MIN_CORE=1.19.33  # verify.sh WARNs on an older or pre-release mihomo core
+
+# --- AI fail-closed (oc-healthcheck --guard via /etc/init.d/oc-ai-guard) ---
+# While OpenClash is enabled but its core is down, dnsmasq answers NXDOMAIN for these domains so AI
+# traffic never leaves over the CN line. The block lives in /tmp and is lifted as soon as the core is back.
+OCK_AI_FAILCLOSED=1
+OCK_AI_BLOCK_DOMAINS='openai.com chatgpt.com oaistatic.com oaiusercontent.com anthropic.com claude.ai claudeusercontent.com gemini.google.com aistudio.google.com generativelanguage.googleapis.com bard.google.com makersuite.google.com perplexity.ai x.ai grok.com'

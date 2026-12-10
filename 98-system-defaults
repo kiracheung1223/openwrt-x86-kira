@@ -1,0 +1,17 @@
+#!/bin/sh
+# One-shot (uci-defaults): reference router's system defaults: Beijing time, CN NTP servers, LuCI in Chinese,
+# "by kira" in the firmware description. No password is set: LuCI asks for one at the first login.
+
+uci -q batch <<'EOF'
+set system.@system[0].zonename='Asia/Shanghai'
+set system.@system[0].timezone='CST-8'
+delete system.ntp.server
+add_list system.ntp.server='ntp1.aliyun.com'
+add_list system.ntp.server='time1.cloud.tencent.com'
+add_list system.ntp.server='ntp.ntsc.ac.cn'
+add_list system.ntp.server='0.openwrt.pool.ntp.org'
+commit system
+EOF
+uci -q get luci.main >/dev/null && { uci set luci.main.lang=zh_cn; uci commit luci; }
+grep -q 'by kira' /etc/openwrt_release || sed -i "s/^\(DISTRIB_DESCRIPTION='[^']*\)'/\1 by kira'/" /etc/openwrt_release
+exit 0

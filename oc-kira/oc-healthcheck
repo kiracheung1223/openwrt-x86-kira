@@ -1,0 +1,331 @@
+#!/bin/sh
+# oc-healthcheck - OpenClash health check, post-boot verification and self-heal
+# Target: OpenWrt 25.12.x (BusyBox ash) with OpenClash, router_self_proxy=1
+#
+# Usage: oc-healthcheck --check   run every check once, print results (exit 0 healthy, 1 critical failure)
+#        oc-healthcheck --boot    wait for network + clock + OpenClash, verify, restart OpenClash on failure
+#        oc-healthcheck --cron    quiet periodic check; restarts OpenClash after repeated critical failures
+#        oc-healthcheck --guard   loop (run by /etc/init.d/oc-ai-guard): AI fail-closed while the core is down
+#        oc-healthcheck --heal    repair a half torn-down OpenClash (firewall/dnsmasq takeover or watchdog left off)
+#
+# Critical checks: core process, API, CN direct fetch, US proxy exit.
+# Soft checks (logged, trigger a group re-test but never a restart): Netflix HK, AI group / OpenAI reachability.
+# AI fail-closed: while OpenClash is enabled but its core is down, dnsmasq answers NXDOMAIN for AI domains
+# (RAM-only file in dnsmasq's conf-dir) so they never leave over the CN line; removed once the core is back.
+# Half torn down: openclash.sh's direct subscription download runs "reload revert" (drops OpenClash's firewall
+# rules and dnsmasq takeover, SIGSTOPs its watchdog) and only undoes it at the end, with no trap; killed in
+# between, the core stays up while LAN traffic has nowhere to go. --cron and --heal restore it.
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+LOG_FILE=${LOG_FILE:-/root/oc-healthcheck.log}
+LOG_MAX_KB=${LOG_MAX_KB:-256}
+STATE_DIR=${STATE_DIR:-/tmp/oc-healthcheck}
+FAILS_BEFORE_RESTART=${FAILS_BEFORE_RESTART:-3}
+MIN_RESTART_GAP=${MIN_RESTART_GAP:-3600}
+BOOT_RETRIES=${BOOT_RETRIES:-3}
+SOFT_RETRIES=${SOFT_RETRIES:-4}
+NTP_SERVERS=${NTP_SERVERS:-"ntp1.aliyun.com time1.cloud.tencent.com ntp2.aliyun.com"}
+EXPECT_PROXY_COUNTRY=${EXPECT_PROXY_COUNTRY:-US}
+AI_GROUP=${AI_GROUP:-"🤖 AI 美国"}
+NF_GROUP=${NF_GROUP:-"🇭🇰 奈飞香港优选"}
+US_GROUP=${US_GROUP:-"🇺🇸 美国自动"}
+AI_FAILCLOSED=${AI_FAILCLOSED:-1}
+AI_BLOCK_DOMAINS=${AI_BLOCK_DOMAINS:-"openai.com chatgpt.com oaistatic.com oaiusercontent.com anthropic.com claude.ai claudeusercontent.com gemini.google.com aistudio.google.com generativelanguage.googleapis.com bard.google.com makersuite.google.com perplexity.ai x.ai grok.com"}
+GUARD_INTERVAL=${GUARD_INTERVAL:-5}
+GUARD_DOWN_CHECKS=${GUARD_DOWN_CHECKS:-2}
+# 1 = --cron sets dhcp.@dnsmasq[0].filter_aaaa back to 1 (GL's gl_ipv6 and UI saves reset it to 0)
+FIX_FILTER_AAAA=${FIX_FILTER_AAAA:-0}
+
+[ -f /etc/oc-healthcheck.conf ] && . /etc/oc-healthcheck.conf
+
+mkdir -p "$STATE_DIR" "${LOG_FILE%/*}"
+
+log() {
+    [ -f "$LOG_FILE" ] && [ "$(wc -c <"$LOG_FILE")" -gt $((LOG_MAX_KB * 1024)) ] && mv -f "$LOG_FILE" "$LOG_FILE.1"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [$1] $2" >>"$LOG_FILE"
+    logger -t oc-healthcheck "[$1] $2"
+    [ -t 1 ] && echo "[$1] $2"
+    return 0
+}
+
+urlenc() { printf '%s' "$1" | hexdump -v -e '/1 "%02x"' | sed 's/\(..\)/%\1/g'; }
+
+API_PORT=$(uci -q get openclash.config.cn_port); API_PORT=${API_PORT:-9090}
+API_SECRET=$(uci -q get openclash.config.dashboard_password)
+api() { curl -s -m "${2:-8}" --noproxy '*' -H "Authorization: Bearer $API_SECRET" "http://127.0.0.1:$API_PORT$1"; }
+
+# Router traffic goes through OpenClash (router_self_proxy), so plain curl exercises the real rules.
+C="curl -s -m 15 -A Mozilla/5.0"
+
+chk_proc() { [ -n "$(pidof clash)" ]; }
+chk_api()  { api /version | grep -q '"version"'; }
+chk_cn()   { code=$($C -o /dev/null -w '%{http_code}' https://www.baidu.com); [ "$code" = 200 ]; }
+chk_us() {
+    PROXY_CC=$($C https://ipinfo.io/country | tr -d ' \n')
+    [ "$PROXY_CC" = "$EXPECT_PROXY_COUNTRY" ] && return 0
+    PROXY_CC=$($C 'http://ip-api.com/line/?fields=countryCode' | tr -d ' \n')
+    [ "$PROXY_CC" = "$EXPECT_PROXY_COUNTRY" ]
+}
+# one retry: a single reset/timeout from the provider's HK nodes is common and not a routing fault
+chk_netflix() {
+    for t in 1 2; do
+        r=$($C -o /dev/null -w '%{http_code} %{redirect_url}' https://www.netflix.com/); NF_LOC=${r#* }
+        echo "$NF_LOC" | grep -q '/hk' && return 0
+        [ "$t" = 1 ] && sleep 3
+    done
+    NF_LOC="${NF_LOC:-none} code=${r%% *}"
+    return 1
+}
+chk_ai() {
+    AI_NOW=$(api "/proxies/$(urlenc "$AI_GROUP")" | jsonfilter -e '@.now' 2>/dev/null)
+    code=$($C -o /dev/null -w '%{http_code}' https://api.openai.com/v1/models)
+    [ -n "$AI_NOW" ] && [ "$code" = 401 ]
+}
+
+# run_checks -> sets CRIT_OK SOFT_OK SUMMARY
+run_checks() {
+    SUMMARY=""; CRIT_OK=1; SOFT_OK=1
+    for c in proc api cn us; do
+        if chk_$c; then r=ok; else r=FAIL; CRIT_OK=0; fi
+        SUMMARY="$SUMMARY $c=$r"
+        [ "$c" = proc ] && [ "$r" = FAIL ] && { SUMMARY="$SUMMARY (skipped rest)"; SOFT_OK=0; return; }
+    done
+    SUMMARY="$SUMMARY us_cc=${PROXY_CC:-?}"
+    if chk_netflix; then SUMMARY="$SUMMARY netflix=ok(${NF_LOC##*netflix.com})"; else SUMMARY="$SUMMARY netflix=FAIL(${NF_LOC:-none})"; SOFT_OK=0; fi
+    if chk_ai; then SUMMARY="$SUMMARY ai=ok($AI_NOW)"; else SUMMARY="$SUMMARY ai=FAIL(${AI_NOW:-none},openai=$code)"; SOFT_OK=0; fi
+}
+
+# a manual pick in the dashboard pins an auto group ("fixed") until the core restarts; undo it
+unpin_groups() {
+    for g in "$US_GROUP" "$AI_GROUP" "$NF_GROUP"; do
+        fx=$(api "/proxies/$(urlenc "$g")" | jsonfilter -e '@.fixed' 2>/dev/null)
+        [ -n "$fx" ] || continue
+        curl -s -m 8 --noproxy '*' -X DELETE -H "Authorization: Bearer $API_SECRET" \
+            "http://127.0.0.1:$API_PORT/proxies/$(urlenc "$g")" >/dev/null && log WARN "unpinned $g (was fixed to $fx)"
+    done
+}
+
+retest_groups() {
+    unpin_groups
+    api "/group/$(urlenc "$AI_GROUP")/delay?url=$(urlenc https://api.openai.com/v1/models)&expected=401&timeout=6000" 20 >/dev/null
+    api "/group/$(urlenc "$NF_GROUP")/delay?url=$(urlenc https://www.netflix.com/title/80018499)&timeout=6000" 20 >/dev/null
+}
+
+ai_block_file() {
+    d=$(sed -n 's/^conf-dir=\([^,]*\).*/\1/p' /var/etc/dnsmasq.conf.* 2>/dev/null | head -n 1)
+    echo "${d:-/tmp/dnsmasq.d}/oc-ai-block.conf"
+}
+
+ai_block_on() {
+    f=$(ai_block_file)
+    [ -f "$f" ] && return 0
+    mkdir -p "${f%/*}"
+    { echo "# oc-healthcheck AI fail-closed: OpenClash core down, removed automatically when it is back"
+      for d in $AI_BLOCK_DOMAINS; do echo "address=/$d/"; done; } >"$f.tmp" && mv -f "$f.tmp" "$f"
+    /etc/init.d/dnsmasq restart >/dev/null 2>&1
+    log WARN "AI fail-closed ON ($1): $(echo $AI_BLOCK_DOMAINS | wc -w) AI domains answer NXDOMAIN"
+}
+
+# removes every copy, so a conf-dir change or a stale file can't keep the block
+ai_block_off() {
+    fs=$(ls /tmp/dnsmasq*.d/oc-ai-block.conf /tmp/dnsmasq*.d/oc-ai-block.conf.tmp 2>/dev/null)
+    [ -n "$fs" ] || return 0
+    rm -f $fs
+    /etc/init.d/dnsmasq restart >/dev/null 2>&1
+    log INFO "AI fail-closed OFF ($1)"
+}
+
+core_should_run() { [ "$AI_FAILCLOSED" = 1 ] && [ "$(uci -q get openclash.config.enable)" = 1 ]; }
+
+# the API answers a moment before OpenClash points dnsmasq back at the core; until then lookups go to the ISP
+dns_via_core() {
+    [ "$(uci -q get openclash.config.enable_redirect_dns)" = 1 ] || return 0
+    p=$(uci -q get openclash.config.dns_port)
+    grep -qs "^server=127.0.0.1#${p:-7874}\$" /var/etc/dnsmasq.conf.*
+}
+
+core_ok() { chk_proc && chk_api && dns_via_core; }
+
+ai_sync() {
+    if core_should_run && ! core_ok; then ai_block_on "$1"; else ai_block_off "$1"; fi
+}
+
+fw_has_oc() {
+    nft list ruleset 2>/dev/null | grep -q 'jump openclash' ||
+        { iptables -t nat -S 2>/dev/null; iptables -t mangle -S 2>/dev/null; } | grep -q -- '-j openclash'
+}
+watchdog_stopped() {
+    for p in $(pgrep -f openclash_watchdog); do grep -qs '^State:[[:space:]]*T' "/proc/$p/status" && return 0; done
+    return 1
+}
+sub_update_running() { pgrep -f /usr/share/openclash/openclash.sh >/dev/null; }
+
+# heal_torn WHY -> 0 when nothing was wrong or it was repaired
+heal_torn() {
+    [ "$(uci -q get openclash.config.enable)" = 1 ] && chk_proc || return 0
+    sub_update_running && return 0
+    fw=ok; fw_has_oc || fw=MISSING
+    dns=ok; dns_via_core || dns=MISSING
+    wd=ok; watchdog_stopped && wd=STOPPED
+    [ "$fw$dns$wd" = okokok ] && return 0
+    log WARN "OpenClash half torn down ($1): firewall=$fw dnsmasq=$dns watchdog=$wd; running reload restore"
+    /etc/init.d/openclash reload restore >/dev/null 2>&1
+    for p in $(pgrep -f openclash_watchdog); do kill -CONT "$p" 2>/dev/null; done
+    sleep 3
+    if fw_has_oc && dns_via_core && ! watchdog_stopped; then log INFO "restored by reload restore ($1)"; return 0; fi
+    rm -f /tmp/openclash.change
+    restart_oc "still torn down after reload restore"
+    fw_has_oc && dns_via_core
+}
+
+fix_filter_aaaa() {
+    [ "$FIX_FILTER_AAAA" = 1 ] || return 0
+    v=$(uci -q get dhcp.@dnsmasq[0].filter_aaaa)
+    [ "$v" = 1 ] && return 0
+    uci set dhcp.@dnsmasq[0].filter_aaaa=1 && uci commit dhcp && /etc/init.d/dnsmasq reload >/dev/null 2>&1
+    log WARN "dnsmasq filter_aaaa was '${v:-unset}', set back to 1 (GL gl_ipv6 or a UI save resets it)"
+}
+
+mode_guard() {
+    n=0
+    while :; do
+        if core_should_run && ! core_ok; then
+            n=$((n + 1))
+            [ "$n" -ge "$GUARD_DOWN_CHECKS" ] && ai_block_on "core down for $n checks"
+        else
+            n=0
+            ai_block_off "core healthy"
+        fi
+        sleep "$GUARD_INTERVAL"
+    done
+}
+
+restart_oc() {
+    log WARN "restarting OpenClash ($1)"
+    date +%s >"$STATE_DIR/last_restart"
+    /etc/init.d/openclash restart >/dev/null 2>&1
+    wait_oc 180
+}
+
+wait_oc() { # wait_oc SECONDS
+    n=0
+    while [ "$n" -lt "$1" ]; do
+        chk_proc && chk_api && return 0
+        sleep 5; n=$((n + 5))
+    done
+    return 1
+}
+
+wait_network() {
+    n=0
+    while [ "$n" -lt 300 ]; do
+        ip route show default | grep -q . && ping -c1 -W2 223.5.5.5 >/dev/null 2>&1 && return 0
+        sleep 5; n=$((n + 5))
+    done
+    return 1
+}
+
+sync_clock() {
+    before=$(date '+%F %T')
+    for s in $NTP_SERVERS; do
+        # BusyBox ntpd: -q set once and exit; bounded so a dead server can't stall boot
+        ntpd -n -q -N -p "$s" >/dev/null 2>&1 &
+        p=$!; t=0
+        while kill -0 "$p" 2>/dev/null && [ "$t" -lt 15 ]; do sleep 1; t=$((t + 1)); done
+        if kill -0 "$p" 2>/dev/null; then kill "$p" 2>/dev/null; continue; fi
+        wait "$p" && { log INFO "clock synced via $s (was $before, now $(date '+%F %T'))"; hwclock -w -u 2>/dev/null; return 0; }
+    done
+    log WARN "NTP sync failed (clock $(date '+%F %T'), RTC kept)"
+    return 1
+}
+
+mode_check() {
+    run_checks
+    echo "critical=$([ $CRIT_OK = 1 ] && echo ok || echo FAIL) soft=$([ $SOFT_OK = 1 ] && echo ok || echo FAIL):$SUMMARY"
+    [ "$CRIT_OK" = 1 ]
+}
+
+mode_boot() {
+    log INFO "===== post-boot check start (uptime $(cut -d. -f1 /proc/uptime)s) ====="
+    if wait_network; then log INFO "network up: $(ip route show default | head -n1)"; else log ERROR "network not up after 300s"; fi
+    sync_clock
+    [ "$(date +%Y)" -lt 2026 ] && log ERROR "clock still looks wrong: $(date)"
+    if [ "$(uci -q get openclash.config.enable)" != 1 ]; then
+        log WARN "OpenClash disabled in UCI, nothing to verify"; return 0
+    fi
+    wait_oc 240 || log WARN "OpenClash core/API not up after 240s"
+    i=1
+    while [ "$i" -le "$BOOT_RETRIES" ]; do
+        run_checks
+        # right after boot the first url-test round can fail on every node and leave a group on a dead
+        # first node until the next interval, so re-test a few times before settling for PASS-DEGRADED
+        s=1
+        while [ "$CRIT_OK" = 1 ] && [ "$SOFT_OK" = 0 ] && [ "$s" -le "$SOFT_RETRIES" ]; do
+            [ "$s" -gt 1 ] && sleep 15
+            retest_groups; sleep 5; run_checks
+            s=$((s + 1))
+        done
+        if [ "$CRIT_OK" = 1 ]; then
+            log INFO "BOOT RESULT: $([ $SOFT_OK = 1 ] && echo PASS || echo PASS-DEGRADED) (attempt $i):$SUMMARY"
+            return 0
+        fi
+        log WARN "attempt $i failed:$SUMMARY"
+        [ "$i" -lt "$BOOT_RETRIES" ] && restart_oc "post-boot attempt $i failed"
+        i=$((i + 1))
+    done
+    log ERROR "BOOT RESULT: FAIL after $BOOT_RETRIES attempts:$SUMMARY"
+    return 1
+}
+
+mode_cron() {
+    ai_sync "cron"
+    # don't fight a boot check, an update or a restart in progress
+    pgrep -f "^/bin/sh /usr/bin/oc-healthcheck --boot" >/dev/null && return 0
+    pgrep -f "^/bin/sh (/usr/bin/(openclash-autoupdate|oc-geo-update|oc-sub-update)|/etc/rc.common /etc/init.d/openclash)" >/dev/null && return 0
+    sub_update_running && return 0
+    fix_filter_aaaa
+    f="$STATE_DIR/fails"
+    # stopped in LuCI, or no config to start (subscriptions deleted): restarting can't help
+    [ "$(uci -q get openclash.config.enable)" = 1 ] || { rm -f "$f"; return 0; }
+    # one test per glob: ls with both globs fails whenever either one matches nothing
+    has_cfg=0
+    for c in /etc/openclash/config/*.yaml /etc/openclash/config/*.yml; do [ -f "$c" ] && { has_cfg=1; break; }; done
+    if [ "$has_cfg" = 0 ]; then
+        [ -f "$STATE_DIR/noconfig" ] || log WARN "no config in /etc/openclash/config; checks paused until one is added"
+        touch "$STATE_DIR/noconfig"; rm -f "$f"; return 0
+    fi
+    rm -f "$STATE_DIR/noconfig"
+    heal_torn "cron"
+    run_checks
+    if [ "$CRIT_OK" = 1 ]; then
+        [ -s "$f" ] && log INFO "recovered:$SUMMARY"
+        rm -f "$f"
+        if [ "$SOFT_OK" = 0 ]; then log WARN "soft check failed, re-testing groups:$SUMMARY"; retest_groups; fi
+        return 0
+    fi
+    n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$f"
+    log WARN "critical check failed ($n/$FAILS_BEFORE_RESTART):$SUMMARY"
+    [ "$n" -lt "$FAILS_BEFORE_RESTART" ] && return 1
+    last=$(cat "$STATE_DIR/last_restart" 2>/dev/null || echo 0)
+    if [ $(( $(date +%s) - last )) -lt "$MIN_RESTART_GAP" ]; then
+        log WARN "restart suppressed (last restart $(( $(date +%s) - last ))s ago)"; return 1
+    fi
+    restart_oc "critical checks failed $n times"
+    rm -f "$f"
+    run_checks
+    log "$([ $CRIT_OK = 1 ] && echo INFO || echo ERROR)" "after restart:$SUMMARY"
+    [ "$CRIT_OK" = 1 ]
+}
+
+exec 8>/var/lock/oc-healthcheck.lock
+case "$1" in
+    --boot) flock 8 || exit 1; mode_boot ;;
+    --cron) flock -n 8 || exit 0; mode_cron ;;
+    --check|"") flock 8 || exit 1; mode_check ;;
+    --heal) flock 8 || exit 1; heal_torn "${2:-manual}" ;;
+    --guard) exec 8>&-; exec 7>/var/lock/oc-ai-guard.lock; flock -n 7 || exit 0; mode_guard ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) echo "unknown option: $1" >&2; exit 1 ;;
+esac

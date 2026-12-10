@@ -1,0 +1,25 @@
+#!/bin/sh
+# oc-weekly-reboot - scheduled reboot (cron: Friday 03:00), with guards against reboot loops and bad clocks
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+up=$(cut -d. -f1 /proc/uptime)
+# a wrong clock right after boot could make cron fire again; never reboot twice within 6 hours
+if [ "$up" -lt 21600 ]; then
+    logger -t oc-weekly-reboot "skipped: uptime only ${up}s"
+    echo "$(date '+%F %T') [INFO] skipped: uptime ${up}s" >>/root/oc-healthcheck.log
+    exit 0
+fi
+if [ "$(date +%Y)" -lt 2026 ]; then
+    logger -t oc-weekly-reboot "skipped: clock looks wrong ($(date))"
+    exit 0
+fi
+# don't cut an update, a subscription pull or a rollback in half
+for p in openclash-autoupdate oc-geo-update oc-sub-update; do
+    pgrep -f "^/bin/sh /usr/bin/$p" >/dev/null && { logger -t oc-weekly-reboot "skipped: $p running"; exit 0; }
+done
+pgrep -f /usr/share/openclash/openclash.sh >/dev/null && { logger -t oc-weekly-reboot "skipped: openclash.sh running"; exit 0; }
+echo "$(date '+%F %T') [INFO] weekly reboot (uptime ${up}s)" >>/root/oc-healthcheck.log
+logger -t oc-weekly-reboot "rebooting (uptime ${up}s)"
+sync
+sleep 2
+reboot

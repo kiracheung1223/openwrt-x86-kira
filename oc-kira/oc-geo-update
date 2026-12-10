@@ -1,0 +1,78 @@
+#!/bin/sh
+# oc-geo-update - update OpenClash Country.mmdb, GeoSite.dat and China IP lists with health check and rollback
+# Uses OpenClash's own downloaders (HTML/size validation; they restart OpenClash only when a file changed),
+# then verifies with oc-healthcheck and restores the previous files if OpenClash is unhealthy afterwards.
+#
+# Usage: oc-geo-update [--force]   (--force skips the "healthy before update" gate)
+# Exit:  0 ok / nothing changed, 1 skipped or error before change, 2 failed and rolled back, 3 rollback failed
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+LOG_FILE=${LOG_FILE:-/root/oc-geo-update.log}
+BACKUP_DIR=${BACKUP_DIR:-/root/oc-geo-backup}
+FILES="/etc/openclash/Country.mmdb /etc/openclash/GeoSite.dat /etc/openclash/china_ip_route.ipset /etc/openclash/china_ip6_route.ipset"
+OC=/usr/share/openclash
+
+log() {
+    [ -f "$LOG_FILE" ] && [ "$(wc -c <"$LOG_FILE")" -gt 262144 ] && mv -f "$LOG_FILE" "$LOG_FILE.1"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [$1] $2" >>"$LOG_FILE"
+    logger -t oc-geo-update "[$1] $2"
+    [ -t 1 ] && echo "[$1] $2"
+    return 0
+}
+
+healthy_within() { # healthy_within SECONDS
+    n=0
+    while [ "$n" -le "$1" ]; do
+        out=$(oc-healthcheck --check 2>&1) && { HC="$out"; return 0; }
+        HC="$out"; sleep 10; n=$((n + 10))
+    done
+    return 1
+}
+
+sums() { for f in $FILES; do [ -f "$f" ] && md5sum "$f"; done; }
+
+exec 9>/var/lock/oc-geo-update.lock
+flock -n 9 || { log ERROR "another instance is running"; exit 1; }
+log INFO "===== start ====="
+
+[ "$(uci -q get openclash.config.enable)" = 1 ] || { log INFO "OpenClash disabled, skipping"; exit 0; }
+pgrep -f /usr/share/openclash/openclash.sh >/dev/null && { log WARN "subscription update running, skipping"; exit 1; }
+if [ "$1" != --force ] && ! healthy_within 30; then
+    log ERROR "OpenClash unhealthy before update, refusing to change anything: $HC"; exit 1
+fi
+
+rm -rf "$BACKUP_DIR.new" && mkdir -p "$BACKUP_DIR.new" || exit 1
+for f in $FILES; do [ -f "$f" ] && { command cp -f "$f" "$BACKUP_DIR.new/" || { log ERROR "backup of $f failed"; exit 1; }; }; done
+rm -rf "$BACKUP_DIR" && mv "$BACKUP_DIR.new" "$BACKUP_DIR"
+before=$(sums)
+
+"$OC/openclash_geo.sh" ipdb >/dev/null 2>&1
+"$OC/openclash_geo.sh" geosite >/dev/null 2>&1
+"$OC/openclash_chnroute.sh" >/dev/null 2>&1
+after=$(sums)
+
+if [ "$before" = "$after" ]; then
+    log INFO "no database changed"; log INFO "===== end (rc=0) ====="; exit 0
+fi
+log INFO "changed: $(echo "$after" | grep -vxF "$before" | awk '{print $2}' | tr '\n' ' ')"
+
+# the downloaders restart OpenClash asynchronously after a change
+sleep 20
+if healthy_within 180; then
+    log INFO "health OK after update: $HC"; log INFO "===== end (rc=0) ====="; exit 0
+fi
+
+log ERROR "health FAILED after update: $HC; rolling back"
+for f in $FILES; do
+    b="$BACKUP_DIR/${f##*/}"
+    [ -f "$b" ] && command cp -f "$b" "$f.rb" && mv -f "$f.rb" "$f"
+done
+/etc/init.d/openclash restart >/dev/null 2>&1
+if healthy_within 180; then
+    log WARN "rollback OK: $HC"; log INFO "===== end (rc=2) ====="; exit 2
+fi
+log ERROR "ROLLBACK INCOMPLETE: $HC (previous files in $BACKUP_DIR)"
+log INFO "===== end (rc=3) ====="
+exit 3

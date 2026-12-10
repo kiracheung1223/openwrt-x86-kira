@@ -1,0 +1,66 @@
+#!/bin/sh
+# oc-sub-update - run OpenClash's subscription update (/usr/share/openclash/openclash.sh) so that an interrupted
+# run can't leave the router half torn down.
+#
+# Usage: oc-sub-update [ARGS]        detach (setsid, or start-stop-daemon where BusyBox lacks it) and return at once;
+#                                    ARGS go to openclash.sh unchanged (none = every subscription)
+#        oc-sub-update --fg [ARGS]   run in the foreground (SIGHUP still ignored, still repaired on exit)
+#
+# openclash.sh's direct download path runs "reload revert" (drops OpenClash's firewall rules and dnsmasq takeover,
+# SIGSTOPs its watchdog) and undoes it only at its end, with no trap. Started over SSH from a client behind the
+# router, the revert cuts that session, SIGHUP kills the script, and the LAN stays offline while the core runs.
+# Here it runs detached with SIGHUP ignored, and every exit puts firewall, dnsmasq and watchdog back
+# (oc-healthcheck --heal when installed, else reload restore + SIGCONT).
+# Log: /root/oc-sub-update.log (OpenClash's own lines go to /tmp/openclash.log). Exit: openclash.sh's exit code.
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LOG_FILE=${LOG_FILE:-/root/oc-sub-update.log}
+OCSH=/usr/share/openclash/openclash.sh
+
+log() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [$1] $2" >>"$LOG_FILE"
+    logger -t oc-sub-update "[$1] $2"
+    [ -t 1 ] && echo "[$1] $2"
+    return 0
+}
+
+[ -x "$OCSH" ] || { echo "$OCSH not found" >&2; exit 1; }
+case "$1" in -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+
+if [ "$1" != --fg ]; then
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$0" --fg "$@" </dev/null >/dev/null 2>&1 &
+    else
+        { echo '#!/bin/sh'; printf 'exec /bin/sh %s --fg' "$0"; for a in "$@"; do printf " '%s'" "$a"; done; echo; } >/tmp/oc-sub-update-job.sh
+        start-stop-daemon -S -b -m -p /var/run/oc-sub-update.pid -x /bin/sh -- /tmp/oc-sub-update-job.sh
+    fi
+    echo "started detached; log: $LOG_FILE and /tmp/openclash.log"
+    exit 0
+fi
+shift
+
+exec 7>/var/lock/oc-sub-update.lock
+flock -n 7 || { log WARN "another oc-sub-update is running"; exit 1; }
+
+heal() {
+    rc=$?
+    trap - EXIT INT TERM
+    # a wrapper killed on its own leaves openclash.sh running; let it reach its own restore first
+    n=0
+    while pgrep -f "$OCSH" >/dev/null && [ "$n" -lt 180 ]; do sleep 2; n=$((n + 2)); done
+    if [ -x /usr/bin/oc-healthcheck ]; then
+        /usr/bin/oc-healthcheck --heal "oc-sub-update exit rc=$rc"
+    elif pidof clash >/dev/null && [ "$(uci -q get openclash.config.enable)" = 1 ]; then
+        /etc/init.d/openclash reload restore >/dev/null 2>&1
+        for p in $(pgrep -f openclash_watchdog); do kill -CONT "$p" 2>/dev/null; done
+    fi
+    log INFO "end rc=$rc"
+    exit "$rc"
+}
+trap '' HUP
+trap heal EXIT
+trap 'exit 130' INT TERM
+
+log INFO "start: $OCSH $*"
+"$OCSH" "$@" </dev/null >/dev/null 2>&1

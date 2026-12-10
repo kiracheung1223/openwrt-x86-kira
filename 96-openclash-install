@@ -1,0 +1,53 @@
+#!/bin/sh
+# One-shot (uci-defaults): install the bundled luci-app-openclash offline (its dependencies are in the image), put the
+# oc-kira customization in place and apply the reference router's OpenClash settings (fake-ip, rule mode, encrypted
+# DNS only, sniffer, IPv6 and QUIC off). OpenClash stays DISABLED: the image ships no subscription and no nodes.
+# After adding a subscription in LuCI: sh /usr/share/oc-kira/install.sh  (maintenance jobs), then enable OpenClash.
+
+LOG=/root/firstboot-openclash.log
+SRC=/usr/share/oc-kira
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+
+if ! apk info -e luci-app-openclash >/dev/null 2>&1; then
+	pkg=$(ls "$SRC"/pkgs/luci-app-openclash-*.apk 2>/dev/null | head -n 1)
+	[ -n "$pkg" ] || { log "no bundled luci-app-openclash package; skipped"; exit 0; }
+	# GitHub release package, not signed by the OpenWrt key (build.sh checked its sha256)
+	apk add --allow-untrusted --no-network "$pkg" >> "$LOG" 2>&1 || { log "apk add failed; retrying next boot"; exit 1; }
+	log "installed $(basename "$pkg")"
+fi
+[ -f /etc/config/openclash ] || { log "/etc/config/openclash missing after install"; exit 1; }
+
+mkdir -p /etc/openclash/custom
+for f in openclash_custom_overwrite.sh openclash_custom_rules.list; do
+	[ -f "$SRC/$f" ] || continue
+	[ -f "/etc/openclash/custom/$f" ] && [ ! -f "/etc/openclash/custom/$f.dist" ] && cp -f "/etc/openclash/custom/$f" "/etc/openclash/custom/$f.dist"
+	cp -f "$SRC/$f" "/etc/openclash/custom/$f"
+done
+chmod 755 /etc/openclash/custom/openclash_custom_overwrite.sh 2>/dev/null
+[ -f /etc/openclash/custom/oc-kira.conf ] || cp -f "$SRC/oc-kira.conf.example" /etc/openclash/custom/oc-kira.conf
+
+uci -q batch <<'EOF'
+set openclash.config.enable='0'
+set openclash.config.en_mode='fake-ip'
+set openclash.config.proxy_mode='rule'
+set openclash.config.router_self_proxy='1'
+set openclash.config.enable_redirect_dns='1'
+set openclash.config.enable_custom_clash_rules='1'
+set openclash.config.enable_meta_sniffer='1'
+set openclash.config.ipv6_enable='0'
+set openclash.config.ipv6_dns='0'
+set openclash.config.disable_udp_quic='1'
+set openclash.config.auto_update='0'
+set openclash.config.enable_respect_rules='0'
+set openclash.config.stream_auto_select='0'
+delete openclash.config.china_ip_route
+EOF
+# encrypted DNS only: the upstream may rewrite plain UDP/53 answers
+for s in $(uci -q show openclash | sed -n "s/^openclash\.\(@dns_servers\[[0-9]*\]\)\.group='nameserver'$/\1/p"); do
+	[ "$(uci -q get openclash."$s".type)" = udp ] && uci set openclash."$s".enabled=0
+done
+uci commit openclash
+uci set dhcp.@dnsmasq[0].filter_aaaa=1
+uci commit dhcp
+log "oc-kira defaults applied; OpenClash disabled until a subscription is added"
+exit 0

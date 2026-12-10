@@ -1,15 +1,157 @@
 # openwrt-clone-image
 
-Flashable clone of an x86_64 OpenWrt soft router, branded "by kira".
+OpenWrt images for x86_64 soft routers, branded "by kira".
 
-## What it is
+**Updated:** 2026-12-10 21:40 Beijing time (UTC+8) — see [CHANGELOG.md](CHANGELOG.md).
+
+The repo has two kinds of image:
+
+| | Clone image (v20261204) | Generic x86_64 image (v20261210) |
+| --- | --- | --- |
+| What | Byte-level clone of one configured router | Built from the official ImageBuilder with `build.sh` |
+| Hardware | Mini PCs like the source box | Any x86_64 PC, mini PC or VM (UEFI or legacy BIOS) |
+| Ports | `eth0` WAN, `eth1`–`eth3` LAN | Detected at first boot (`eth0` WAN, all other ports LAN) |
+| Login | `root` / `password` (change it) | No password; LuCI asks for one at first login |
+| mihomo core | as installed on the source box | v1, v2 or v3 picked for the CPU at first boot |
+| Release asset | `openwrt-25.12.4-x86_64-clone-20261204.img.gz` | not published yet: build it with `build.sh` (see below) |
+
+Both have OpenWrt 25.12.4 (kernel 6.18.36), an ext4 root that grows to fill the disk on first boot, and OpenClash
+installed but **disabled, with no subscription, node or proxy config**. No SSH keys are authorised.
+
+## Generic x86_64 image
+
+### Build
+
+On an x86_64 Linux host with the [ImageBuilder prerequisites](https://openwrt.org/docs/guide-user/additional-software/imagebuilder)
+plus `curl`, `zstd` and `python3`:
+
+```sh
+./build.sh
+```
+
+It downloads the official OpenWrt 25.12.4 x86/64 ImageBuilder, the OpenClash 0.48.002 package and the mihomo
+v1.19.34 `amd64-compatible`, `amd64-v2` and `amd64-v3` cores, checks every download against its published SHA-256
+(OpenWrt `sha256sums`, GitHub asset digests) and stops on a mismatch. Output in `out/`:
+
+- `openwrt-25.12.4-x86_64-generic-kira-YYYYMMDD-combined-efi.img.gz`: GPT, boots on **UEFI and legacy BIOS**. Use this one.
+- `openwrt-25.12.4-x86_64-generic-kira-YYYYMMDD-combined.img.gz`: MBR, legacy BIOS only, for old boards and some hypervisors.
+- a `.sha256` for each image and the package `.manifest`.
+
+Versions can be overridden: `OPENWRT_VERSION`, `OPENCLASH_VERSION`, `MIHOMO_VERSION`, `ROOTFS_MB` (default 1024).
+
+### Flash
+
+```sh
+sha256sum -c openwrt-25.12.4-x86_64-generic-kira-YYYYMMDD-combined-efi.img.gz.sha256
+gunzip -c openwrt-25.12.4-x86_64-generic-kira-YYYYMMDD-combined-efi.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync
+```
+
+Or write the `.img.gz` with balenaEtcher/Rufus, or boot a live Linux USB on the target box and `dd` to its internal
+disk (`/dev/nvme0n1`, `/dev/sda`, `/dev/mmcblk0`). This erases the whole disk. For a VM, convert with
+`qemu-img convert -O qcow2` (PVE: `qm importdisk`).
+
+### BIOS / UEFI
+
+- **Secure Boot must be off.** OpenWrt's GRUB is not signed.
+- UEFI: boot "UEFI OS" / the disk's EFI entry. Legacy/CSM also works with the `combined-efi` image.
+- Disable "fast boot" if the NIC or USB keyboard is missing until the OS loads.
+- Set "Restore on AC power loss" to Power On so the router comes back after an outage.
+- PVE/QEMU: OVMF (UEFI) or SeaBIOS both work; ESXi: EFI firmware with Secure Boot off.
+
+### What happens on the first boot
+
+The scripts run once from `/etc/uci-defaults` (in name order), log to `/root/firstboot-*.log`, and delete themselves:
+
+1. `93-nic-autoassign` lists the wired ports in kernel order. With two or more ports, `eth0` is WAN (DHCP and
+   DHCPv6) and all others are bridged into LAN at `192.168.5.1/24`; with one port, it is LAN so LuCI stays reachable.
+   To choose differently, put `WAN=eth2` (or `WAN=` for none) and/or `LAN_IP=192.168.10.1` in `/etc/nic-layout`
+   before the first boot. Ports and their drivers are logged to `/root/firstboot-nic.log`.
+2. `95-firstboot-resize` grows the root partition and its ext4 to fill the disk (details below).
+3. `96-openclash-install` installs the bundled OpenClash package offline, puts the oc-kira overwrite script and rule
+   list in `/etc/openclash/custom/`, and applies the reference settings: fake-ip, rule mode, router traffic proxied,
+   encrypted DNS only (plain UDP nameservers off, dnsmasq `filter_aaaa=1`), sniffer on, IPv6 and QUIC off,
+   OpenClash's own auto-update off. OpenClash stays disabled.
+4. `97-mihomo-core-select` picks the mihomo core for this CPU (next section).
+5. `98-system-defaults` sets Asia/Shanghai time, Chinese NTP servers, LuCI in Chinese, and "by kira" in the version.
+
+### mihomo core: v1 / v2 / v3
+
+The image carries all three cores and keeps the highest one the CPU supports:
+
+| Level | Required CPU flags | Examples |
+| --- | --- | --- |
+| v3 | v2 + `avx avx2 bmi1 bmi2 f16c fma abm movbe` | Pentium Gold 8505, N100/N150/N305, Core i3+ since Haswell, Ryzen |
+| v2 | `cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3` | Celeron J4125/J4105, N5105/N5095, J1900, Atom C3000 |
+| v1 | anything else | very old or unusual CPUs, some hypervisors with a minimal CPU model |
+
+Each candidate is test-run before it is installed; if it doesn't start, the next lower level is tried. The choice is
+written to `openclash.config.core_version` (`linux-amd64-v3`, `-v2` or `-v1`) and logged to `/root/firstboot-core.log`.
+Check with `cat /root/firstboot-core.log` or `/etc/openclash/core/clash_meta -v`.
+
+In a VM, pass the host CPU through (PVE: CPU type `host`), or the guest may only see v1 flags.
+
+### NIC drivers
+
+| Chip | Driver (package) | Typical boards |
+| --- | --- | --- |
+| Intel i225-V / i226-V 2.5G | `igc` (kmod-igc) | J4125/N5105/N100 multi-port mini PCs |
+| Intel i210 / i211 / i350 | `igb` (kmod-igb) | older J4125/J1900 boxes, server cards |
+| Intel I217/I218/I219 onboard | `e1000e` (kmod-e1000e) | Core/Pentium desktops and NUCs |
+| Intel 82540 (emulated) | `e1000` (kmod-e1000) | QEMU/ESXi default NIC |
+| Intel X520/X540/X550, X710 10G | `ixgbe`, `i40e` | 10G PCIe cards |
+| Realtek RTL8111/8168, RTL8125/8126 | `r8169` + firmware (vendor `r8125`/`r8126`/`r8168` when the feed has them) | budget boards, 2.5G Realtek boxes |
+| Broadcom, Aquantia | `tg3`, `bnx2`, `atlantic` | HP/Dell desktops, 5G/10G cards |
+| virtio, vmxnet3 | `virtio-net`, `vmxnet3` | PVE/QEMU/KVM, ESXi |
+| USB: RTL8152/8153, AX88179 | `usb-net-rtl8152`, `usb-net-asix-ax88179` | USB 1G/2.5G adapters |
+
+Wi-Fi: Intel 7265/8265/AX200/AX210 firmware and `wpad-basic-mbedtls` are included. Wi-Fi is off until configured.
+Packages marked optional in `packages-x86.txt` are skipped (and the build says so) if 25.12.4's feeds don't carry them.
+
+### Automatic expansion on first boot
+
+On the first boot the image grows the root partition and its ext4 filesystem to fill the disk it was written to,
+online and without an extra reboot. A one-shot script (`/etc/uci-defaults/95-firstboot-resize`, also in this repo)
+finds the root disk from the kernel's root PARTUUID, moves the backup GPT to the end of the disk (GPT image), grows
+the root partition to 100%, and runs `resize2fs`. It logs to `/root/firstboot-resize.log` and deletes itself after
+success. The PARTUUID is unchanged, and on a disk that is already full it does nothing. If the kernel can't re-read
+the table online it reboots once.
+
+The clone image was tested in QEMU (UEFI) on 30, 64 and 128 GB disks: `/` came up at 29.5, 62.9 and 125.9 GiB.
+
+### After the first boot
+
+1. Open `http://192.168.5.1`, set the root password, set up WAN (PPPoE etc.) under Network → Interfaces.
+2. Add your subscription in OpenClash (it is never part of the image), then enable OpenClash.
+3. Optional maintenance jobs (health check every 10 min, geo data Wed 04:30, weekly reboot Fri 03:00):
+   `sh /usr/share/oc-kira/install.sh` (`WITH_REBOOT=0` skips the reboot). Safe OpenClash/mihomo updates
+   (Sat 03:00, keeps the v1/v2/v3 level): `install -m 755 /usr/share/oc-kira/openclash-autoupdate /usr/bin/ &&
+   echo '0 3 * * 6 /usr/bin/openclash-autoupdate' >> /etc/crontabs/root && /etc/init.d/cron restart`.
+4. Check: `sh /usr/share/oc-kira/verify.sh`.
+
+## Notes on known hardware
+
+- **Celeron J4125 (v2).** Gets the v2 core. Common NICs are i211 (igb), i225-V (igc) or RTL8111 (r8169). Early
+  i225-V revisions (B1/B2) can drop the link at 2.5G: if the log shows `igc ... NIC Link is Down` repeatedly, force
+  1G on the switch side or use a port wired to a 1G device. An Intel 7265 card can't run a 5 GHz AP.
+- **Celeron N5105 / N5095 (v2).** Gets the v2 core. On i226-V boxes, Energy-Efficient Ethernet and PCIe ASPM can
+  cause link drops or freezes: `ethtool --set-eee eth0 eee off` (per port; add to `/etc/rc.local` to keep it), and
+  turn ASPM off in the BIOS if it persists. Keep the BIOS updated; early N5105 BIOSes are behind many freezes.
+- **Pentium Gold 8505 (v3).** Gets the v3 core. Usually i226-V (igc). **If your 8505 box already runs a
+  vendor-specific OpenWrt build that you rely on, do not flash this generic image over it**: back up that disk first
+  (or use a second disk), because its custom drivers/config are not in this image.
+- **N100 / N150 / N305 (v3).** Gets the v3 core; i226-V (igc) or RTL8125 (r8169) on most boards.
+- **eMMC boards.** The disk shows as `/dev/mmcblk0`; expansion works the same way.
+- **Virtual machines.** virtio-net (PVE/KVM), vmxnet3 (ESXi) and e1000 are included. Add at least two NICs if the
+  VM is the router; with one NIC it comes up as LAN only.
+
+## Clone image (v20261204)
+
+Flashable clone of the source router.
 
 - **Firmware:** OpenWrt 25.12.4 (r32933-4ccb782af7 by kira), kernel 6.18.36, x86/64, UEFI boot, ext4 root
 - **Hardware it was cloned from:** x86_64 mini PC with NVMe disk and an Intel Wireless-AC 7265 (7265D) card
 - **Image size:** 1.53 GiB raw, about 341 MiB gzipped
 - **Ports:** `eth0` is WAN (DHCP); `eth1`–`eth3` are LAN
-
-## Defaults
 
 | Setting | Value |
 | --- | --- |
@@ -17,24 +159,12 @@ Flashable clone of an x86_64 OpenWrt soft router, branded "by kira".
 | LuCI / SSH login | `root` / `password` |
 | Wi-Fi | SSID `agent-wifi`, WPA2-PSK (CCMP), key `password`, 2.4 GHz, auto channel, HT20 |
 
-Change both passwords after the first boot. The Intel 7265 cannot run a 5 GHz access point.
-
-OpenClash and the Mihomo core are installed but disabled, with no subscription or proxy config. No SSH keys are authorised.
-
-## Flashing
-
-Download `openwrt-25.12.4-x86_64-clone-20261204.img.gz` and its `.sha256` from the release, then:
+Change both passwords after the first boot.
 
 ```sh
 shasum -a 256 -c openwrt-25.12.4-x86_64-clone-20261204.img.gz.sha256
 gunzip -c openwrt-25.12.4-x86_64-clone-20261204.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync
 ```
 
-Replace `/dev/sdX` with the target disk (on macOS, `/dev/rdiskN` and `bs=4m`, after `diskutil unmountDisk`). This erases the whole disk.
-
-## Automatic expansion on first boot
-
-On the first boot the image grows the root partition and its ext4 filesystem to fill the disk it was written to, online and without an extra reboot. A one-shot script (`/etc/uci-defaults/95-firstboot-resize`, also in this repo) finds the root disk from the kernel's root PARTUUID, moves the backup GPT to the end of the disk, grows partition 2 to 100%, and runs `resize2fs`. It logs to `/root/firstboot-resize.log` and deletes itself after success. The PARTUUID is unchanged, and on a disk that is already full it does nothing.
-
-Tested in QEMU (UEFI) on 30, 64 and 128 GB disks: `/` came up at 29.5, 62.9 and 125.9 GiB.
-
+Replace `/dev/sdX` with the target disk (on macOS, `/dev/rdiskN` and `bs=4m`, after `diskutil unmountDisk`).
+This erases the whole disk.

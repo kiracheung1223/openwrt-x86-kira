@@ -1,0 +1,83 @@
+# Packages added to the official x86/64 generic profile by build.sh. One per line; "-pkg" removes a default package;
+# "?pkg" is optional and silently skipped when the ImageBuilder's feeds don't carry it (names move between releases).
+
+# --- LuCI, Chinese UI ---
+luci
+luci-compat
+luci-i18n-base-zh-cn
+luci-i18n-firewall-zh-cn
+?luci-i18n-package-manager-zh-cn
+
+# --- OpenClash runtime (luci-app-openclash itself is bundled by build.sh and installed at first boot) ---
+-dnsmasq
+dnsmasq-full
+bash
+curl
+ca-bundle
+ip-full
+ruby
+ruby-yaml
+unzip
+coreutils-nohup
+kmod-tun
+kmod-inet-diag
+kmod-nft-tproxy
+kmod-nft-socket
+jsonfilter
+
+# --- Disk: first-boot expansion and common storage ---
+parted
+partx-utils
+resize2fs
+blkid
+lsblk
+kmod-nvme
+kmod-ata-ahci
+kmod-mmc
+?kmod-sdhci-pci
+kmod-usb-storage
+kmod-usb-storage-uas
+kmod-fs-vfat
+kmod-fs-ext4
+
+# --- Wired NICs ---
+# Intel: i225-V/i226-V 2.5G (igc), i210/i211/i350 (igb), I217/I218/I219 onboard (e1000e), 82540 virtual (e1000),
+# X520/X540/X550 10G (ixgbe), X710 (i40e)
+kmod-igc
+kmod-igb
+kmod-e1000e
+kmod-e1000
+kmod-ixgbe
+kmod-i40e
+# Realtek: RTL8111/8168 and RTL8125/8126 via r8169 (+ firmware); vendor drivers where the feed carries them
+kmod-r8169
+?r8169-firmware
+?kmod-r8125
+?kmod-r8126
+?kmod-r8168
+# Others: Broadcom, Aquantia 10G, virtual (PVE/QEMU virtio, ESXi vmxnet3), USB adapters (RTL8152/8153, AX88179)
+kmod-tg3
+?kmod-bnx2
+?kmod-atlantic
+kmod-virtio-net
+kmod-vmxnet3
+kmod-usb-net-rtl8152
+kmod-usb-net-asix-ax88179
+kmod-usb3
+
+# --- Wi-Fi (Intel cards often found in mini PCs; 7265 can't host a 5 GHz AP) ---
+wpad-basic-mbedtls
+kmod-iwlwifi
+?iwlwifi-firmware-iwl7265d
+?iwlwifi-firmware-iwl8265
+?iwlwifi-firmware-ax200
+?iwlwifi-firmware-ax210
+
+# --- CPU, tools ---
+intel-microcode
+amd64-microcode
+irqbalance
+ethtool
+pciutils
+usbutils
+htop
