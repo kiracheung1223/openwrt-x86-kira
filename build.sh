@@ -82,7 +82,7 @@ for lv in v1:compatible v2:v2 v3:v3; do
 done
 
 log "files overlay"
-for f in 93-nic-autoassign 95-firstboot-resize 96-openclash-install 97-mihomo-core-select 98-system-defaults; do
+for f in 93-nic-autoassign 94-wifi-setup 95-firstboot-resize 96-openclash-install 97-mihomo-core-select 98-system-defaults; do
 	install -m 0755 "$HERE/$f" "$FILES/etc/uci-defaults/$f"
 done
 cp -a "$HERE/oc-kira/." "$FILES/usr/share/oc-kira/"

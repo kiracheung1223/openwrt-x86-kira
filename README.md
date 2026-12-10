@@ -2,7 +2,7 @@
 
 OpenWrt images for x86_64 soft routers, branded "by kira".
 
-**Updated:** 2026-12-10 21:40 Beijing time (UTC+8) — see [CHANGELOG.md](CHANGELOG.md).
+**Updated:** 2026-12-10 21:55 Beijing time (UTC+8) — see [CHANGELOG.md](CHANGELOG.md).
 
 The repo has two kinds of image:
 
@@ -12,10 +12,11 @@ The repo has two kinds of image:
 | Hardware | Mini PCs like the source box | Any x86_64 PC, mini PC or VM (UEFI or legacy BIOS) |
 | Ports | `eth0` WAN, `eth1`–`eth3` LAN | Detected at first boot (`eth0` WAN, all other ports LAN) |
 | Login | `root` / `password` (change it) | No password; LuCI asks for one at first login |
+| Wi-Fi | 2.4 GHz AP `agent-wifi` / `password` (change it) | 2.4 GHz AP with random SSID suffix and per-box random key; 5 GHz off |
 | mihomo core | as installed on the source box | v1, v2 or v3 picked for the CPU at first boot |
 | Release asset | `openwrt-25.12.4-x86_64-clone-20261204.img.gz` | not published yet: build it with `build.sh` (see below) |
 
-Both have OpenWrt 25.12.4 (kernel 6.18.36), an ext4 root that grows to fill the disk on first boot, and OpenClash
+Both have OpenWrt 25.12.4 (the generic image uses the official release kernel, 6.12.87; the clone has 6.18.36), an ext4 root that grows to fill the disk on first boot, and OpenClash
 installed but **disabled, with no subscription, node or proxy config**. No SSH keys are authorised.
 
 ## Generic x86_64 image
@@ -66,13 +67,15 @@ The scripts run once from `/etc/uci-defaults` (in name order), log to `/root/fir
    DHCPv6) and all others are bridged into LAN at `192.168.5.1/24`; with one port, it is LAN so LuCI stays reachable.
    To choose differently, put `WAN=eth2` (or `WAN=` for none) and/or `LAN_IP=192.168.10.1` in `/etc/nic-layout`
    before the first boot. Ports and their drivers are logged to `/root/firstboot-nic.log`.
-2. `95-firstboot-resize` grows the root partition and its ext4 to fill the disk (details below).
-3. `96-openclash-install` installs the bundled OpenClash package offline, puts the oc-kira overwrite script and rule
+2. `94-wifi-setup` turns a detected Wi-Fi card into a 2.4 GHz access point on the LAN; 5 GHz stays off
+   ([Wi-Fi](#wi-fi) below).
+3. `95-firstboot-resize` grows the root partition and its ext4 to fill the disk (details below).
+4. `96-openclash-install` installs the bundled OpenClash package offline, puts the oc-kira overwrite script and rule
    list in `/etc/openclash/custom/`, and applies the reference settings: fake-ip, rule mode, router traffic proxied,
    encrypted DNS only (plain UDP nameservers off, dnsmasq `filter_aaaa=1`), sniffer on, IPv6 and QUIC off,
    OpenClash's own auto-update off. OpenClash stays disabled.
-4. `97-mihomo-core-select` picks the mihomo core for this CPU (next section).
-5. `98-system-defaults` sets Asia/Shanghai time, Chinese NTP servers, LuCI in Chinese, and "by kira" in the version.
+5. `97-mihomo-core-select` picks the mihomo core for this CPU (next section).
+6. `98-system-defaults` sets Asia/Shanghai time, Chinese NTP servers, LuCI in Chinese, and "by kira" in the version.
 
 ### mihomo core: v1 / v2 / v3
 
@@ -99,13 +102,63 @@ In a VM, pass the host CPU through (PVE: CPU type `host`), or the guest may only
 | Intel I217/I218/I219 onboard | `e1000e` (kmod-e1000e) | Core/Pentium desktops and NUCs |
 | Intel 82540 (emulated) | `e1000` (kmod-e1000) | QEMU/ESXi default NIC |
 | Intel X520/X540/X550, X710 10G | `ixgbe`, `i40e` | 10G PCIe cards |
-| Realtek RTL8111/8168, RTL8125/8126 | `r8169` + firmware (vendor `r8125`/`r8126`/`r8168` when the feed has them) | budget boards, 2.5G Realtek boxes |
+| Realtek RTL8111/8168, RTL8125/8126 | `r8169` + firmware (in-kernel; the vendor `kmod-r8125`/`r8126`/`r8168` claim the same IDs and are not included) | budget boards, 2.5G Realtek boxes |
 | Broadcom, Aquantia | `tg3`, `bnx2`, `atlantic` | HP/Dell desktops, 5G/10G cards |
-| virtio, vmxnet3 | `virtio-net`, `vmxnet3` | PVE/QEMU/KVM, ESXi |
+| virtio, vmxnet3 | `virtio-net` (built into the kernel), `vmxnet3` | PVE/QEMU/KVM, ESXi |
 | USB: RTL8152/8153, AX88179 | `usb-net-rtl8152`, `usb-net-asix-ax88179` | USB 1G/2.5G adapters |
 
-Wi-Fi: Intel 7265/8265/AX200/AX210 firmware and `wpad-basic-mbedtls` are included. Wi-Fi is off until configured.
+Wi-Fi cards: see [Wi-Fi](#wi-fi) below.
 Packages marked optional in `packages-x86.txt` are skipped (and the build says so) if 25.12.4's feeds don't carry them.
+
+### Wi-Fi
+
+Drivers and firmware for the cards found in x86 mini PCs are built in, with `wpad-openssl` (WPA2/WPA3), `iw` and
+`wireless-regdb`:
+
+| Vendor | Cards | Driver / firmware |
+| --- | --- | --- |
+| Intel | **AX200**, AX201, AX210/AX211, 9260/9560, 8260/8265, 7265/7265D | `iwlwifi` + `iwlwifi-firmware-*` |
+| MediaTek | MT7921 / MT7922 (AMD RZ608/RZ616), MT7915 / MT7916 | `mt7921e`, `mt7915e` + firmware |
+| Realtek | RTL8852AE/BE/CE (rtw89), RTL8822BE/CE, RTL8821CE (rtw88) | `rtw89-*`, `rtw88-*` |
+| Qualcomm Atheros | AR9xxx, QCA988x/9888/9984/6174, QCN9074/WCN6855 | `ath9k`, `ath10k`, `ath11k` + firmware |
+
+**Default: 2.4 GHz access point on, 5 GHz off.** On the first boot `94-wifi-setup` configures every detected card:
+
+- country `CN` on every radio;
+- the 2.4 GHz radio is **enabled** as an AP bridged into the LAN: channel 6 on Intel cards (their firmware refuses
+  automatic channel selection), auto on others; HE20 on Wi-Fi 6 cards, otherwise HT20. A single-radio dual-band card
+  that came up on 5 GHz is switched to 2.4 GHz;
+- 5 GHz (and 6 GHz) radios are **disabled**, with the same SSID and key already filled in;
+- SSID `OpenWrt-kira-XXXX` (`XXXX` = the last four hex digits of the card's MAC), WPA2-PSK, and a **random
+  16-character key generated on the box at first boot**. Nothing is shared between installs and no real SSID or
+  password is in the image.
+
+Read the key from LuCI (Network → Wireless → Edit) or `cat /root/wifi-initial.txt` (root only) over a LAN cable, then
+**change the SSID and key** and delete that file. The log is `/root/firstboot-wifi.log`. A card that isn't on its
+defaults (e.g. a config kept across sysupgrade) is left alone.
+
+Why on: the 2.4 GHz AP is WPA2 with a per-box random key, so it's usable out of the box without being open. Why not
+5 GHz: the target cards (Intel) can't host a 5 GHz AP, and on a single-radio card 2.4 GHz and 5 GHz can't run at once.
+To turn Wi-Fi off entirely: `uci set wireless.radio0.disabled=1; uci commit wireless; wifi`.
+
+**Intel AX200/AX210 (and 7265/8265/9260) limits.** Intel's LAR (location-aware regulatory) firmware ignores the
+configured country and only allows initiating radiation on 5 GHz after it has seen other access points, so OpenWrt
+can't run a 5 GHz AP on these cards (hostapd fails with "no IR" channel errors). In practice they are **2.4 GHz AP
+only** (up to 20/40 MHz; HE20 on AX200/AX210). They work fine as 5 GHz *clients* (station mode, e.g. as a WAN uplink).
+For a 5 GHz/6 GHz AP use a MediaTek MT7915/MT7916 or Qualcomm ath10k/ath11k card.
+
+**Turning on 5 GHz by hand** (cards that support a 5 GHz AP, e.g. MT7915/MT7916, ath10k):
+
+```sh
+uci show wireless | grep -E "=wifi-device|\.band="     # find the 5g radio, e.g. radio1
+uci set wireless.radio1.disabled=0
+uci set wireless.radio1.channel=36                     # CN: 36-48 or 149-165
+uci set wireless.radio1.htmode=HE80                    # VHT80 on Wi-Fi 5 cards
+uci commit wireless && wifi
+```
+
+On a single-radio dual-band card (Intel, MT7921/7922, RTL8852) there is one radio: `uci set wireless.radio0.band=5g`
+plus channel/htmode as above moves it from 2.4 to 5 GHz (Intel cards will refuse to start the AP, see above).
 
 ### Automatic expansion on first boot
 
@@ -120,7 +173,8 @@ The clone image was tested in QEMU (UEFI) on 30, 64 and 128 GB disks: `/` came u
 
 ### After the first boot
 
-1. Open `http://192.168.5.1`, set the root password, set up WAN (PPPoE etc.) under Network → Interfaces.
+1. Open `http://192.168.5.1`, set the root password, set up WAN (PPPoE etc.) under Network → Interfaces, and change
+   the Wi-Fi SSID and key under Network → Wireless (then `rm /root/wifi-initial.txt`).
 2. Add your subscription in OpenClash (it is never part of the image), then enable OpenClash.
 3. Optional maintenance jobs (health check every 10 min, geo data Wed 04:30, weekly reboot Fri 03:00):
    `sh /usr/share/oc-kira/install.sh` (`WITH_REBOOT=0` skips the reboot). Safe OpenClash/mihomo updates
@@ -132,7 +186,7 @@ The clone image was tested in QEMU (UEFI) on 30, 64 and 128 GB disks: `/` came u
 
 - **Celeron J4125 (v2).** Gets the v2 core. Common NICs are i211 (igb), i225-V (igc) or RTL8111 (r8169). Early
   i225-V revisions (B1/B2) can drop the link at 2.5G: if the log shows `igc ... NIC Link is Down` repeatedly, force
-  1G on the switch side or use a port wired to a 1G device. An Intel 7265 card can't run a 5 GHz AP.
+  1G on the switch side or use a port wired to a 1G device. Intel 7265/AX200 cards are 2.4 GHz AP only.
 - **Celeron N5105 / N5095 (v2).** Gets the v2 core. On i226-V boxes, Energy-Efficient Ethernet and PCIe ASPM can
   cause link drops or freezes: `ethtool --set-eee eth0 eee off` (per port; add to `/etc/rc.local` to keep it), and
   turn ASPM off in the BIOS if it persists. Keep the BIOS updated; early N5105 BIOSes are behind many freezes.

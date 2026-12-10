@@ -1,0 +1,83 @@
+#!/bin/sh
+# One-shot (uci-defaults): turn any detected Wi-Fi card into a 2.4 GHz access point on the LAN; 5/6 GHz stays off.
+# - country CN on every radio; 2.4 GHz radio enabled (channel 6 on Intel cards, whose LAR firmware refuses ACS;
+#   auto elsewhere), HE20 when the card supports Wi-Fi 6, else HT20
+# - 5 GHz and 6 GHz radios are generated but disabled (Intel AX200/AX210/7265 can't run a 5 GHz AP anyway)
+# - SSID "OpenWrt-kira-XXXX" (last 4 hex digits of the radio MAC), WPA2-PSK with a random 16-character key made on
+#   this box at first boot, written to /root/wifi-initial.txt (root only) and visible in LuCI. Change both later.
+# Only interfaces still on the generator's defaults (SSID "OpenWrt", no encryption) are touched, so a kept config
+# survives a sysupgrade. With no Wi-Fi hardware the script does nothing.
+
+LOG=/root/firstboot-wifi.log
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+
+ls /sys/class/ieee80211/ 2>/dev/null | grep -q . || { log "no Wi-Fi hardware"; exit 0; }
+[ -f /etc/config/wireless ] || touch /etc/config/wireless
+wifi config >/dev/null 2>&1
+radios=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p")
+[ -n "$radios" ] || { log "Wi-Fi hardware present but no radio generated yet; retrying next boot"; exit 1; }
+
+touched=0
+for r in $radios; do
+	path=$(uci -q get wireless."$r".path)
+	phy=$(ls "/sys/devices/$path/ieee80211" 2>/dev/null | head -n 1)
+	drv=$(basename "$(readlink -f "/sys/devices/$path/driver")" 2>/dev/null)
+	mac=$(cat "/sys/class/ieee80211/$phy/macaddress" 2>/dev/null)
+	band=$(uci -q get wireless."$r".band)
+	iface=$(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)\.device='$r'$/\1/p" | head -n 1)
+	if [ -z "$iface" ]; then
+		iface=default_$r
+		uci set wireless."$iface"=wifi-iface
+		uci set wireless."$iface".device="$r"
+		uci set wireless."$iface".network=lan
+		uci set wireless."$iface".mode=ap
+		uci set wireless."$iface".ssid=OpenWrt
+		uci set wireless."$iface".encryption=none
+	fi
+	if [ "$(uci -q get wireless."$iface".ssid)" != OpenWrt ] || [ "$(uci -q get wireless."$iface".encryption)" != none ]; then
+		log "$r ($drv, $band): already configured, left alone"
+		continue
+	fi
+
+	[ -n "$KEY" ] || KEY=$(hexdump -n 8 -e '8/1 "%02x"' /dev/urandom)
+	suffix=$(echo "$mac" | tr -d ':' | tail -c 5 | tr a-f A-F)
+	ssid=OpenWrt-kira-${suffix:-0000}
+	uci set wireless."$r".country=CN
+	uci set wireless."$iface".network=lan
+	uci set wireless."$iface".mode=ap
+	uci set wireless."$iface".ssid="$ssid"
+	uci set wireless."$iface".encryption=psk2+ccmp
+	uci set wireless."$iface".key="$KEY"
+
+	# single-radio dual-band cards (Intel, MT7921/7922, RTL8852...) may come up on 5 GHz: move them to 2.4 GHz.
+	# Cards with one radio per band (MT7915 DBDC) keep their 2.4 GHz radio and the other one stays off.
+	if [ "$band" != 2g ] && [ "$(uci -q show wireless | grep -c "\.path='$path'$")" = 1 ] &&
+		iw phy "$phy" info 2>/dev/null | grep -qE '\* 24[0-9][0-9](\.[0-9])? MHz'; then
+		uci set wireless."$r".band=2g; band=2g
+	fi
+	if [ "$band" = 2g ]; then
+		if iw phy "$phy" info 2>/dev/null | grep -q 'HE Iftypes'; then ht=HE20; else ht=HT20; fi
+		if [ "$drv" = iwlwifi ]; then ch=6; else ch=auto; fi
+		uci set wireless."$r".channel="$ch"
+		uci set wireless."$r".htmode="$ht"
+		uci set wireless."$r".cell_density=0
+		uci set wireless."$r".disabled=0
+		uci -q delete wireless."$iface".disabled
+		log "$r ($drv, $phy, $mac): 2.4 GHz AP '$ssid', channel $ch, $ht, country CN, enabled"
+	else
+		uci set wireless."$r".disabled=1
+		log "$r ($drv, $phy, $mac): $band radio, SSID '$ssid' prepared, country CN, disabled"
+	fi
+	touched=1
+done
+uci commit wireless
+
+if [ "$touched" = 1 ]; then
+	umask 077
+	{
+		echo "Initial Wi-Fi settings written by /etc/uci-defaults/94-wifi-setup. Change them in LuCI: Network -> Wireless."
+		uci -q show wireless | grep -E "\.(ssid|band|disabled)="
+		echo "key (all radios): $KEY"
+	} > /root/wifi-initial.txt
+fi
+exit 0

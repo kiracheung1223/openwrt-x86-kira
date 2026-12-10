@@ -1,5 +1,6 @@
 # Packages added to the official x86/64 generic profile by build.sh. One per line; "-pkg" removes a default package;
-# "?pkg" is optional and silently skipped when the ImageBuilder's feeds don't carry it (names move between releases).
+# "?pkg" is optional and skipped when the ImageBuilder's feeds don't carry it (names move between releases).
+# Every name below was checked against the 25.12.4 x86_64 feeds and kmods index on 2026-12-10.
 
 # --- LuCI, Chinese UI ---
 luci
@@ -34,7 +35,7 @@ lsblk
 kmod-nvme
 kmod-ata-ahci
 kmod-mmc
-?kmod-sdhci-pci
+kmod-sdhci
 kmod-usb-storage
 kmod-usb-storage-uas
 kmod-fs-vfat
@@ -49,29 +50,58 @@ kmod-e1000e
 kmod-e1000
 kmod-ixgbe
 kmod-i40e
-# Realtek: RTL8111/8168 and RTL8125/8126 via r8169 (+ firmware); vendor drivers where the feed carries them
+# Realtek: RTL8111/8168 and RTL8125/8126 via the in-kernel r8169 (+ firmware). The vendor kmod-r8125/r8126/r8168
+# claim the same PCI IDs, so they are left out; install one by hand and blacklist r8169 if a board needs it.
 kmod-r8169
-?r8169-firmware
-?kmod-r8125
-?kmod-r8126
-?kmod-r8168
-# Others: Broadcom, Aquantia 10G, virtual (PVE/QEMU virtio, ESXi vmxnet3), USB adapters (RTL8152/8153, AX88179)
+r8169-firmware
+# Others: Broadcom, Aquantia 10G, ESXi vmxnet3 (virtio-net is built into the x86 kernel), USB (RTL8152/8153, AX88179)
 kmod-tg3
-?kmod-bnx2
-?kmod-atlantic
-kmod-virtio-net
+kmod-bnx2
+kmod-atlantic
 kmod-vmxnet3
 kmod-usb-net-rtl8152
 kmod-usb-net-asix-ax88179
 kmod-usb3
 
-# --- Wi-Fi (Intel cards often found in mini PCs; 7265 can't host a 5 GHz AP) ---
-wpad-basic-mbedtls
+# --- Wi-Fi: hostapd/supplicant, tools, regulatory database ---
+-wpad-basic-mbedtls
+wpad-openssl
+iw
+wireless-regdb
+# Intel (iwlwifi): AX200, AX201, AX210/AX211, 9260/9560 (iwl9000), 8260/8265, 7265/7265D
+# Intel LAR firmware: AP mode is effectively 2.4 GHz only on these cards.
 kmod-iwlwifi
-?iwlwifi-firmware-iwl7265d
-?iwlwifi-firmware-iwl8265
-?iwlwifi-firmware-ax200
-?iwlwifi-firmware-ax210
+iwlwifi-firmware-ax200
+iwlwifi-firmware-ax201
+iwlwifi-firmware-ax210
+iwlwifi-firmware-iwl9260
+iwlwifi-firmware-iwl9000
+iwlwifi-firmware-iwl8265
+iwlwifi-firmware-iwl8260c
+iwlwifi-firmware-iwl7265d
+iwlwifi-firmware-iwl7265
+# MediaTek: MT7921/MT7922 (Wi-Fi 6/6E M.2 cards), MT7915/MT7916 (Wi-Fi 6 PCIe)
+kmod-mt7921e
+kmod-mt7922-firmware
+kmod-mt7915e
+kmod-mt7916-firmware
+# Realtek: rtw89 (RTL8852AE/BE/CE), rtw88 (RTL8822BE/CE, RTL8821CE)
+kmod-rtw89-8852ae
+kmod-rtw89-8852be
+kmod-rtw89-8852ce
+kmod-rtw88-8822be
+kmod-rtw88-8822ce
+kmod-rtw88-8821ce
+# Qualcomm Atheros: ath9k (AR9xxx), ath10k (QCA988x/9984/6174), ath11k (QCN9074/WCN6855)
+kmod-ath9k
+kmod-ath10k
+ath10k-firmware-qca988x
+ath10k-firmware-qca9888
+ath10k-firmware-qca9984
+ath10k-firmware-qca6174
+kmod-ath11k-pci
+ath11k-firmware-qcn9074
+ath11k-firmware-wcn6855
 
 # --- CPU, tools ---
 intel-microcode
