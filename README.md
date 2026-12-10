@@ -2,7 +2,7 @@
 
 OpenWrt images for x86_64 soft routers, branded "by kira".
 
-**Updated:** 2026-12-11 01:10 Beijing time (UTC+8) — see [CHANGELOG.md](CHANGELOG.md).
+**Updated:** 2026-12-11 03:05 Beijing time (UTC+8) — see [CHANGELOG.md](CHANGELOG.md).
 
 The repo has two kinds of image:
 
@@ -14,7 +14,7 @@ The repo has two kinds of image:
 | Login | `root` / `password` (change it) | No password; LuCI asks for one at first login |
 | Wi-Fi | 2.4 GHz AP `agent-wifi` / `password` (change it) | 2.4 GHz AP with random SSID suffix and per-box random key; 5 GHz off |
 | mihomo core | as installed on the source box | v1, v2 or v3 picked for the CPU at first boot |
-| Release asset | `openwrt-25.12.4-x86_64-clone-20261204.img.gz` | not published yet: build it with `build.sh` (see below) |
+| Release asset | `openwrt-25.12.4-x86_64-clone-20261204.img.gz` | `openwrt-25.12.4-x86_64-generic-kira-YYYYMMDD-combined(-efi).img.gz` on the v20261211 release, built by GitHub Actions |
 
 Both have OpenWrt 25.12.4 (the generic image uses the official release kernel, 6.12.87; the clone has 6.18.36), an ext4 root that grows to fill the disk on first boot, and OpenClash
 installed but **disabled, with no subscription, node or proxy config**. No SSH keys are authorised.
@@ -22,6 +22,15 @@ installed but **disabled, with no subscription, node or proxy config**. No SSH k
 ## Generic x86_64 image
 
 ### Build
+
+Releases are built in GitHub Actions (`.github/workflows/release.yml`): pushing a `v*` tag runs `build.sh` on
+ubuntu-latest, secret-scans the images (subscription/node links, private keys, tokens, root password, SSH keys,
+the reference site's LAN client and upstream addresses, MACs), boot-tests `combined-efi` with OVMF (UEFI) and
+`combined` with SeaBIOS in QEMU on the serial console, and only then publishes the release with both images, their
+`.sha256` and `release-notes/<tag>.md` as the text. A failed step publishes nothing; the serial logs and images stay
+in the run's artifacts for 7 days. "Run workflow" with an empty tag builds and tests without releasing.
+
+To build locally instead:
 
 On an x86_64 Linux host with the [ImageBuilder prerequisites](https://openwrt.org/docs/guide-user/additional-software/imagebuilder)
 plus `curl`, `zstd` and `python3`:

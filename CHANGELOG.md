@@ -2,11 +2,13 @@
 
 Times are Beijing time (UTC+8).
 
-## v20261211 — 2026-12-11 01:10
+## v20261211 — 2026-12-11 03:05
 
-Maintenance and DNS updates from the reference router (deployed there on 2026-12-10 22:00). Build system unchanged;
-**no image built yet** (see [release-notes/v20261211.md](release-notes/v20261211.md)).
+Maintenance and DNS updates from the reference router (deployed there on 2026-12-10 22:00). First release built by GitHub Actions; see [release-notes/v20261211.md](release-notes/v20261211.md).
 
+- `.github/workflows/release.yml`: on a `v*` tag, `build.sh` on ubuntu-latest, image secret scan
+  (`.github/scripts/scan-image.sh`), QEMU boot tests of `combined-efi` (OVMF) and `combined` (SeaBIOS) with first-boot checks
+  (`.github/scripts/boot-test.py`), then the GitHub release; nothing is published if a step fails.
 - `oc-kira/oc-healthcheck`: WAN-aware boot and cron checks (`WAN DOWN` logged once, no OpenClash restart while the
   line is down, boot keeps checking every 60 s for 30 min), LAN/WAN subnet conflict logged as ERROR (optional
   `LAN_CONFLICT_FALLBACK`, off), NTP retried after the core is up and HTTPS checks paused while the clock is unset,
