@@ -1,6 +1,6 @@
 #!/bin/sh
-# One-shot (uci-defaults): reference router's system defaults: Beijing time, CN NTP servers, LuCI in Chinese,
-# "by kira" in the firmware description. No password is set: LuCI asks for one at the first login.
+# One-shot (uci-defaults): reference router's system defaults: Beijing time, CN NTP servers, fixed WAN DNS
+# (peerdns=0, 223.5.5.5 119.29.29.29), LuCI in Chinese, "by kira" in the firmware description. No password is set: LuCI asks for one at the first login.
 
 uci -q batch <<'EOF'
 set system.@system[0].zonename='Asia/Shanghai'
@@ -12,6 +12,16 @@ add_list system.ntp.server='ntp.ntsc.ac.cn'
 add_list system.ntp.server='0.openwrt.pool.ntp.org'
 commit system
 EOF
+# WAN: ignore the DNS servers the upstream (ONT/ISP) pushes; dnsmasq falls back to these only while OpenClash is
+# off or reverted (with it on, dnsmasq forwards to the core only)
+for i in wan wan6; do
+	uci -q get network.$i >/dev/null || continue
+	uci set network.$i.peerdns='0'
+	uci -q delete network.$i.dns
+	uci add_list network.$i.dns='223.5.5.5'
+	uci add_list network.$i.dns='119.29.29.29'
+done
+uci commit network
 uci -q get luci.main >/dev/null && { uci set luci.main.lang=zh_cn; uci commit luci; }
 grep -q 'by kira' /etc/openwrt_release || sed -i "s/^\(DISTRIB_DESCRIPTION='[^']*\)'/\1 by kira'/" /etc/openwrt_release
 exit 0

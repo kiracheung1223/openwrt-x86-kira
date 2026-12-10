@@ -2,11 +2,20 @@
 
 Times are Beijing time (UTC+8).
 
-## Unreleased — 2026-12-10 22:10
+## v20261211 — 2026-12-11 01:10
 
-- `oc-kira/oc-healthcheck`: WAN-aware boot and cron checks (`WAN DOWN` logged once, no OpenClash restart while the line is down,
-  boot keeps checking for 30 min), LAN/WAN subnet conflict logged as ERROR (optional `LAN_CONFLICT_FALLBACK`, off), NTP retried
-  after the core is up and HTTPS checks paused while the clock is unset, GEO data refreshed after a boot when older than 10 days.
+Maintenance and DNS updates from the reference router (deployed there on 2026-12-10 22:00). Build system unchanged;
+**no image built yet** (see [release-notes/v20261211.md](release-notes/v20261211.md)).
+
+- `oc-kira/oc-healthcheck`: WAN-aware boot and cron checks (`WAN DOWN` logged once, no OpenClash restart while the
+  line is down, boot keeps checking every 60 s for 30 min), LAN/WAN subnet conflict logged as ERROR (optional
+  `LAN_CONFLICT_FALLBACK`, off), NTP retried after the core is up and HTTPS checks paused while the clock is unset,
+  GEO data refreshed after a boot when older than 10 days. New settings: `WAN_PROBE_IPS`, `BOOT_WAN_CHECKS`,
+  `BOOT_WAN_INTERVAL`, `LAN_CONFLICT_FALLBACK`, `GEO_CATCHUP_DAYS`, `WAN_IFACE`/`LAN_IFACE`.
+- `98-system-defaults`: `wan`/`wan6` `peerdns=0` with `dns 223.5.5.5 119.29.29.29`, so the upstream's DNS is never
+  used and dnsmasq has a fixed fallback while OpenClash is off or reverted.
+- README: what `install.sh` installs (health check, post-boot check, AI fail-closed guard, `oc-sub-update`, geo
+  update and weekly reboot with their skip rules) and the WAN DNS default.
 
 ## v20261210 — 2026-12-10 21:55
 

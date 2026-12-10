@@ -2,11 +2,11 @@
 
 OpenWrt images for x86_64 soft routers, branded "by kira".
 
-**Updated:** 2026-12-10 21:55 Beijing time (UTC+8) — see [CHANGELOG.md](CHANGELOG.md).
+**Updated:** 2026-12-11 01:10 Beijing time (UTC+8) — see [CHANGELOG.md](CHANGELOG.md).
 
 The repo has two kinds of image:
 
-| | Clone image (v20261204) | Generic x86_64 image (v20261210) |
+| | Clone image (v20261204) | Generic x86_64 image (v20261211) |
 | --- | --- | --- |
 | What | Byte-level clone of one configured router | Built from the official ImageBuilder with `build.sh` |
 | Hardware | Mini PCs like the source box | Any x86_64 PC, mini PC or VM (UEFI or legacy BIOS) |
@@ -76,6 +76,9 @@ The scripts run once from `/etc/uci-defaults` (in name order), log to `/root/fir
    OpenClash's own auto-update off. OpenClash stays disabled.
 5. `97-mihomo-core-select` picks the mihomo core for this CPU (next section).
 6. `98-system-defaults` sets Asia/Shanghai time, Chinese NTP servers, LuCI in Chinese, and "by kira" in the version.
+   It also makes `wan`/`wan6` ignore the DNS servers the upstream pushes (`peerdns=0`) and sets `223.5.5.5`
+   `119.29.29.29` instead. With OpenClash on, dnsmasq forwards only to the core; these are the fallback while
+   OpenClash is off or reverted. Undo: `uci -q delete network.wan.dns; uci set network.wan.peerdns=1; uci commit network; ifup wan`.
 
 ### mihomo core: v1 / v2 / v3
 
@@ -176,8 +179,19 @@ The clone image was tested in QEMU (UEFI) on 30, 64 and 128 GB disks: `/` came u
 1. Open `http://192.168.5.1`, set the root password, set up WAN (PPPoE etc.) under Network → Interfaces, and change
    the Wi-Fi SSID and key under Network → Wireless (then `rm /root/wifi-initial.txt`).
 2. Add your subscription in OpenClash (it is never part of the image), then enable OpenClash.
-3. Optional maintenance jobs (health check every 10 min, geo data Wed 04:30, weekly reboot Fri 03:00):
-   `sh /usr/share/oc-kira/install.sh` (`WITH_REBOOT=0` skips the reboot). Safe OpenClash/mihomo updates
+3. Optional maintenance jobs: `sh /usr/share/oc-kira/install.sh` (`WITH_REBOOT=0` skips the reboot). It installs
+   - `oc-healthcheck --cron` every 10 min: restarts OpenClash after 3 critical failures (at most hourly), repairs a
+     half torn-down OpenClash (`--heal`), and never restarts it while the WAN is down (one `WAN DOWN` log line) or
+     the clock is unset; logs a LAN/WAN subnet overlap as `ERROR` (`LAN_CONFLICT_FALLBACK` to auto-move the LAN, off);
+   - `oc-postboot`: post-boot check (waits up to 30 min more for a dead WAN instead of restarting OpenClash, retries
+     NTP after the core is up, refreshes GEO data older than 10 days after a PASS) and `/root/oc-boot-history.log`;
+   - `oc-ai-guard`: AI domains answer NXDOMAIN while OpenClash is enabled but its core is down, so AI traffic never
+     leaves over the local line;
+   - `oc-sub-update`: safe manual subscription update (detached; repairs OpenClash if the update is killed);
+   - `oc-geo-update` Wed 04:30 and `oc-weekly-reboot` Fri 03:00, both skipped while another update runs (the
+     reboot also when uptime < 6 h or the clock is unset).
+
+   Settings: `/etc/oc-healthcheck.conf` (optional). Log: `/root/oc-healthcheck.log`. Safe OpenClash/mihomo updates
    (Sat 03:00, keeps the v1/v2/v3 level): `install -m 755 /usr/share/oc-kira/openclash-autoupdate /usr/bin/ &&
    echo '0 3 * * 6 /usr/bin/openclash-autoupdate' >> /etc/crontabs/root && /etc/init.d/cron restart`.
 4. Check: `sh /usr/share/oc-kira/verify.sh`.
