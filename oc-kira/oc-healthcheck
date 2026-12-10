@@ -15,6 +15,10 @@
 # Half torn down: openclash.sh's direct subscription download runs "reload revert" (drops OpenClash's firewall
 # rules and dnsmasq takeover, SIGSTOPs its watchdog) and only undoes it at the end, with no trap; killed in
 # between, the core stays up while LAN traffic has nowhere to go. --cron and --heal restore it.
+# WAN down (no default route, or none of WAN_PROBE_IPS answers ping): logged once as "WAN DOWN"; OpenClash is
+# never restarted for it. --boot keeps waiting (BOOT_WAN_CHECKS x BOOT_WAN_INTERVAL s) before handing over to --cron.
+# LAN/WAN subnet overlap (e.g. a new upstream also on 192.168.5.x): logged as ERROR; LAN_CONFLICT_FALLBACK=<ip>
+# (off by default) moves the LAN there. After a PASS at boot, GEO data older than GEO_CATCHUP_DAYS is refreshed.
 
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -37,6 +41,14 @@ GUARD_INTERVAL=${GUARD_INTERVAL:-5}
 GUARD_DOWN_CHECKS=${GUARD_DOWN_CHECKS:-2}
 # 1 = --cron sets dhcp.@dnsmasq[0].filter_aaaa back to 1 (GL's gl_ipv6 and UI saves reset it to 0)
 FIX_FILTER_AAAA=${FIX_FILTER_AAAA:-0}
+WAN_IFACE=${WAN_IFACE:-wan}
+LAN_IFACE=${LAN_IFACE:-lan}
+WAN_PROBE_IPS=${WAN_PROBE_IPS:-"223.5.5.5 119.29.29.29"}
+BOOT_WAN_CHECKS=${BOOT_WAN_CHECKS:-30}
+BOOT_WAN_INTERVAL=${BOOT_WAN_INTERVAL:-60}
+# empty = only log the conflict; an address (optionally /prefix, default /24) = move the LAN there on a conflict
+LAN_CONFLICT_FALLBACK=${LAN_CONFLICT_FALLBACK:-}
+GEO_CATCHUP_DAYS=${GEO_CATCHUP_DAYS:-10}
 
 [ -f /etc/oc-healthcheck.conf ] && . /etc/oc-healthcheck.conf
 
@@ -218,13 +230,85 @@ wait_oc() { # wait_oc SECONDS
     return 1
 }
 
+# ICMP from the router itself bypasses OpenClash, so this tests the line, not the proxy
+wan_up() {
+    ip route show default | grep -q . || return 1
+    for ip in $WAN_PROBE_IPS; do ping -c1 -W2 "$ip" >/dev/null 2>&1 && return 0; done
+    return 1
+}
+wan_desc() {
+    s=$(ifstatus "$WAN_IFACE" 2>/dev/null)
+    echo "$WAN_IFACE proto=$(echo "$s" | jsonfilter -e '@.proto' 2>/dev/null) up=$(echo "$s" | jsonfilter -e '@.up' 2>/dev/null)" \
+        "addr=$(echo "$s" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)" \
+        "route=$(ip route show default | head -n 1 | cut -d' ' -f1-5)"
+}
 wait_network() {
     n=0
     while [ "$n" -lt 300 ]; do
-        ip route show default | grep -q . && ping -c1 -W2 223.5.5.5 >/dev/null 2>&1 && return 0
+        wan_up && return 0
         sleep 5; n=$((n + 5))
     done
     return 1
+}
+# --cron: one "WAN DOWN" line per outage instead of one per run; returns 0 while the WAN is down
+wan_down_state() {
+    st=$STATE_DIR/wan_down
+    if wan_up; then
+        [ -f "$st" ] && log INFO "WAN back after $(( $(date +%s) - $(cat "$st") ))s: $(wan_desc)"
+        rm -f "$st"; return 1
+    fi
+    [ -f "$st" ] || { date +%s >"$st"; log ERROR "WAN DOWN (no OpenClash restart while it lasts): $(wan_desc)"; }
+    return 0
+}
+
+ip2int() { (IFS=.; set -- $1; echo $(( ($1 << 24) + ($2 << 16) + ($3 << 8) + $4 ))); }
+if_cidr() { # if_cidr IFACE -> a.b.c.d/len of its first IPv4 address
+    s=$(ifstatus "$1" 2>/dev/null)
+    a=$(echo "$s" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
+    m=$(echo "$s" | jsonfilter -e '@["ipv4-address"][0].mask' 2>/dev/null)
+    [ -n "$a" ] && [ -n "$m" ] && echo "$a/$m"
+}
+# logs a LAN/WAN subnet overlap once per occurrence; with LAN_CONFLICT_FALLBACK set, moves the LAN
+lan_conflict_check() {
+    st=$STATE_DIR/lan_conflict
+    w=$(if_cidr "$WAN_IFACE"); l=$(if_cidr "$LAN_IFACE")
+    [ -n "$w" ] && [ -n "$l" ] || return 0
+    p=${w#*/}; [ "${l#*/}" -lt "$p" ] && p=${l#*/}
+    mask=$(( (0xFFFFFFFF << (32 - p)) & 0xFFFFFFFF ))
+    if [ $(( $(ip2int "${w%/*}") & mask )) -ne $(( $(ip2int "${l%/*}") & mask )) ]; then
+        [ -f "$st" ] && log INFO "LAN/WAN subnet conflict gone: WAN $w, LAN $l"
+        rm -f "$st"; return 0
+    fi
+    [ -f "$st" ] && return 1
+    touch "$st"
+    log ERROR "LAN/WAN subnet conflict: WAN $w overlaps LAN $l (upstream on the LAN's subnet); change the LAN subnet (network.$LAN_IFACE.ipaddr)"
+    if [ -n "$LAN_CONFLICT_FALLBACK" ]; then
+        new=$LAN_CONFLICT_FALLBACK; case "$new" in */*) ;; *) new="$new/24" ;; esac
+        np=${new#*/}; nmask=$(( (0xFFFFFFFF << (32 - np)) & 0xFFFFFFFF ))
+        [ "$np" -lt "$p" ] && mask=$nmask
+        if [ $(( $(ip2int "${new%/*}") & mask )) -eq $(( $(ip2int "${w%/*}") & mask )) ]; then
+            log ERROR "LAN_CONFLICT_FALLBACK $new overlaps the WAN too; LAN left as is"; return 1
+        fi
+        uci -q delete network."$LAN_IFACE".netmask
+        uci set network."$LAN_IFACE".ipaddr="$new" && uci commit network && /etc/init.d/network reload >/dev/null 2>&1
+        log WARN "LAN moved from $l to $new (LAN_CONFLICT_FALLBACK); clients must renew DHCP, LuCI is now at ${new%/*}"
+    fi
+    return 1
+}
+
+clock_ok() { [ "$(date +%Y)" -ge 2026 ]; }
+
+# after a long power-off: refresh GEO data once if it is older than GEO_CATCHUP_DAYS (fd 8 closed so the
+# update's own "oc-healthcheck --check" doesn't wait on our lock)
+geo_catchup() {
+    [ "$GEO_CATCHUP_DAYS" -gt 0 ] 2>/dev/null && [ -x /usr/bin/oc-geo-update ] && [ -f /etc/openclash/Country.mmdb ] || return 0
+    [ -n "$(find /etc/openclash/Country.mmdb -mtime +"$GEO_CATCHUP_DAYS" 2>/dev/null)" ] || return 0
+    log INFO "GEO data older than $GEO_CATCHUP_DAYS days, running oc-geo-update in the background"
+    (
+        exec 8>&-
+        if command -v setsid >/dev/null 2>&1; then setsid /usr/bin/oc-geo-update </dev/null >/dev/null 2>&1 &
+        else /usr/bin/oc-geo-update </dev/null >/dev/null 2>&1 & fi
+    )
 }
 
 sync_clock() {
@@ -249,13 +333,36 @@ mode_check() {
 
 mode_boot() {
     log INFO "===== post-boot check start (uptime $(cut -d. -f1 /proc/uptime)s) ====="
-    if wait_network; then log INFO "network up: $(ip route show default | head -n1)"; else log ERROR "network not up after 300s"; fi
-    sync_clock
-    [ "$(date +%Y)" -lt 2026 ] && log ERROR "clock still looks wrong: $(date)"
+    if wait_network; then
+        log INFO "network up: $(wan_desc)"
+    else
+        # a dead line (new site needing PPPoE, cable, upstream down) can't be fixed by restarting OpenClash:
+        # keep watching it and only then judge OpenClash
+        log ERROR "WAN DOWN after 300s: $(wan_desc); checking every ${BOOT_WAN_INTERVAL}s, up to $BOOT_WAN_CHECKS times"
+        lan_conflict_check
+        w=1
+        while [ "$w" -le "$BOOT_WAN_CHECKS" ] && ! wan_up; do
+            sleep "$BOOT_WAN_INTERVAL"; lan_conflict_check; w=$((w + 1))
+        done
+        if ! wan_up; then
+            date +%s >"$STATE_DIR/wan_down"
+            log ERROR "BOOT RESULT: WAN-DOWN (no OpenClash restart): $(wan_desc); --cron takes over"
+            return 1
+        fi
+        log INFO "network up after $w extra checks: $(wan_desc)"
+    fi
+    lan_conflict_check
+    ntp_ok=1; sync_clock || ntp_ok=0
     if [ "$(uci -q get openclash.config.enable)" != 1 ]; then
         log WARN "OpenClash disabled in UCI, nothing to verify"; return 0
     fi
     wait_oc 240 || log WARN "OpenClash core/API not up after 240s"
+    # dnsmasq resolves through the core only, so a hostname NTP server may only work now
+    [ "$ntp_ok" = 0 ] && { log INFO "retrying NTP now that the core is up"; sync_clock; }
+    if ! clock_ok; then
+        log ERROR "BOOT RESULT: CLOCK-UNSET ($(date '+%F %T')): HTTPS checks would fail on certificates, not on OpenClash; no restart"
+        return 1
+    fi
     i=1
     while [ "$i" -le "$BOOT_RETRIES" ]; do
         run_checks
@@ -269,6 +376,7 @@ mode_boot() {
         done
         if [ "$CRIT_OK" = 1 ]; then
             log INFO "BOOT RESULT: $([ $SOFT_OK = 1 ] && echo PASS || echo PASS-DEGRADED) (attempt $i):$SUMMARY"
+            geo_catchup
             return 0
         fi
         log WARN "attempt $i failed:$SUMMARY"
@@ -298,6 +406,14 @@ mode_cron() {
     fi
     rm -f "$STATE_DIR/noconfig"
     heal_torn "cron"
+    lan_conflict_check
+    if wan_down_state; then rm -f "$f"; return 1; fi
+    if ! clock_ok; then
+        sync_clock >/dev/null
+        clock_ok || { [ -f "$STATE_DIR/clock_unset" ] || log ERROR "clock not set ($(date '+%F %T')); HTTPS checks paused, no restart"
+                      touch "$STATE_DIR/clock_unset"; rm -f "$f"; return 1; }
+    fi
+    rm -f "$STATE_DIR/clock_unset"
     run_checks
     if [ "$CRIT_OK" = 1 ]; then
         [ -s "$f" ] && log INFO "recovered:$SUMMARY"
@@ -326,6 +442,6 @@ case "$1" in
     --check|"") flock 8 || exit 1; mode_check ;;
     --heal) flock 8 || exit 1; heal_torn "${2:-manual}" ;;
     --guard) exec 8>&-; exec 7>/var/lock/oc-ai-guard.lock; flock -n 7 || exit 0; mode_guard ;;
-    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
 esac

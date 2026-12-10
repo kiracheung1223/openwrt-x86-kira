@@ -2,6 +2,12 @@
 
 Times are Beijing time (UTC+8).
 
+## Unreleased — 2026-12-10 22:10
+
+- `oc-kira/oc-healthcheck`: WAN-aware boot and cron checks (`WAN DOWN` logged once, no OpenClash restart while the line is down,
+  boot keeps checking for 30 min), LAN/WAN subnet conflict logged as ERROR (optional `LAN_CONFLICT_FALLBACK`, off), NTP retried
+  after the core is up and HTTPS checks paused while the clock is unset, GEO data refreshed after a boot when older than 10 days.
+
 ## v20261210 — 2026-12-10 21:55
 
 Generic x86_64 image, built from the official ImageBuilder. **Build system only: no image was built or uploaded for
