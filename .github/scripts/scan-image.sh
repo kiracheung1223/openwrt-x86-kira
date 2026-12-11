@@ -46,8 +46,9 @@ for img in "$@"; do
 	[ -n "${PERSONAL_IP_RE:-}" ] && re="$re|$PERSONAL_IP_RE"
 	hits=$(sudo grep -rIohE "$re" "$mnt/etc/config" "$mnt/etc/uci-defaults" "$mnt/root" "$mnt/usr/share/oc-kira" 2>/dev/null | sort -u || true)
 	[ -z "$hits" ] || bad personal-ip "$(echo "$hits" | tr '\n' ' ')"
+	# OpenWrt's stock configs carry placeholder MACs (00:11:22:33:44:55/66 in /etc/config examples)
 	hits=$(sudo grep -rIohiE '\b([0-9a-f]{2}:){5}[0-9a-f]{2}\b' "$mnt/etc/config" "$mnt/etc/uci-defaults" "$mnt/root" "$mnt/usr/share/oc-kira" 2>/dev/null |
-		sort -u | grep -viE '^(00:){5}00$|^(ff:){5}ff$' || true)
+		sort -u | grep -viE '^(00:){5}00$|^(ff:){5}ff$|^00:11:22:33:44:[0-9a-f]{2}$|^aa:bb:cc:dd:ee:ff$|^12:34:56:78:9a:bc$' || true)
 	[ -z "$hits" ] || bad mac "$(echo "$hits" | tr '\n' ' ')"
 
 	sudo umount "$mnt"; sudo losetup -d "$loop"; trap - EXIT

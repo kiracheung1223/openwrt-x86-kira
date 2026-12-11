@@ -1,22 +1,22 @@
-# openwrt-clone-image
+# openwrt-x86-kira
 
-OpenWrt images for x86_64 soft routers, branded "by kira".
+OpenWrt images for x86_64 soft routers, branded "by kira". Formerly `openwrt-clone-image`; the old GitHub URL redirects here.
 
 **Updated:** 2026-12-11 03:05 Beijing time (UTC+8) — see [CHANGELOG.md](CHANGELOG.md).
 
 The repo has two kinds of image:
 
-| | Clone image (v20261204) | Generic x86_64 image (v20261211) |
+| | Reference-router disk image (v20261204) | Generic x86_64 image (v20261211) |
 | --- | --- | --- |
-| What | Byte-level clone of one configured router | Built from the official ImageBuilder with `build.sh` |
+| What | Full-disk image taken from one configured router | Built from the official ImageBuilder with `build.sh` |
 | Hardware | Mini PCs like the source box | Any x86_64 PC, mini PC or VM (UEFI or legacy BIOS) |
 | Ports | `eth0` WAN, `eth1`–`eth3` LAN | Detected at first boot (`eth0` WAN, all other ports LAN) |
 | Login | `root` / `password` (change it) | No password; LuCI asks for one at first login |
 | Wi-Fi | 2.4 GHz AP `agent-wifi` / `password` (change it) | 2.4 GHz AP with random SSID suffix and per-box random key; 5 GHz off |
 | mihomo core | as installed on the source box | v1, v2 or v3 picked for the CPU at first boot |
-| Release asset | `openwrt-25.12.4-x86_64-clone-20261204.img.gz` | `openwrt-25.12.4-x86_64-generic-kira-YYYYMMDD-combined(-efi).img.gz` on the v20261211 release, built by GitHub Actions |
+| Release asset | `openwrt-25.12.4-x86_64-clone-20261204.img.gz` (published before the rename; the name stays) | `openwrt-25.12.4-x86_64-generic-kira-YYYYMMDD-combined(-efi).img.gz` on the v20261211 release, built by GitHub Actions |
 
-Both have OpenWrt 25.12.4 (the generic image uses the official release kernel, 6.12.87; the clone has 6.18.36), an ext4 root that grows to fill the disk on first boot, and OpenClash
+Both have OpenWrt 25.12.4 (the generic image uses the official release kernel, 6.12.87; the reference-router image has 6.18.36), an ext4 root that grows to fill the disk on first boot, and OpenClash
 installed but **disabled, with no subscription, node or proxy config**. No SSH keys are authorised.
 
 ## Generic x86_64 image
@@ -181,7 +181,7 @@ the root partition to 100%, and runs `resize2fs`. It logs to `/root/firstboot-re
 success. The PARTUUID is unchanged, and on a disk that is already full it does nothing. If the kernel can't re-read
 the table online it reboots once.
 
-The clone image was tested in QEMU (UEFI) on 30, 64 and 128 GB disks: `/` came up at 29.5, 62.9 and 125.9 GiB.
+The reference-router image was tested in QEMU (UEFI) on 30, 64 and 128 GB disks: `/` came up at 29.5, 62.9 and 125.9 GiB.
 
 ### After the first boot
 
@@ -221,12 +221,12 @@ The clone image was tested in QEMU (UEFI) on 30, 64 and 128 GB disks: `/` came u
 - **Virtual machines.** virtio-net (PVE/KVM), vmxnet3 (ESXi) and e1000 are included. Add at least two NICs if the
   VM is the router; with one NIC it comes up as LAN only.
 
-## Clone image (v20261204)
+## Reference-router disk image (v20261204)
 
-Flashable clone of the source router.
+Full-disk image of the reference router, flashable as is. The project was called openwrt-clone-image when this release was published, so its asset keeps the `clone` name.
 
 - **Firmware:** OpenWrt 25.12.4 (r32933-4ccb782af7 by kira), kernel 6.18.36, x86/64, UEFI boot, ext4 root
-- **Hardware it was cloned from:** x86_64 mini PC with NVMe disk and an Intel Wireless-AC 7265 (7265D) card
+- **Source hardware:** x86_64 mini PC with NVMe disk and an Intel Wireless-AC 7265 (7265D) card
 - **Image size:** 1.53 GiB raw, about 341 MiB gzipped
 - **Ports:** `eth0` is WAN (DHCP); `eth1`–`eth3` are LAN
 

@@ -9,6 +9,7 @@ Maintenance and DNS updates from the reference router (deployed there on 2026-12
 - `.github/workflows/release.yml`: on a `v*` tag, `build.sh` on ubuntu-latest, image secret scan
   (`.github/scripts/scan-image.sh`), QEMU boot tests of `combined-efi` (OVMF) and `combined` (SeaBIOS) with first-boot checks
   (`.github/scripts/boot-test.py`), then the GitHub release; nothing is published if a step fails.
+- Project renamed from openwrt-clone-image to **openwrt-x86-kira** (repo `kiracheung1223/openwrt-x86-kira`; GitHub redirects the old URL and clones). The published v20261204 asset keeps its `clone` file name.
 - `oc-kira/oc-healthcheck`: WAN-aware boot and cron checks (`WAN DOWN` logged once, no OpenClash restart while the
   line is down, boot keeps checking every 60 s for 30 min), LAN/WAN subnet conflict logged as ERROR (optional
   `LAN_CONFLICT_FALLBACK`, off), NTP retried after the core is up and HTTPS checks paused while the clock is unset,
@@ -47,8 +48,8 @@ this tag** (see [release-notes/v20261210.md](release-notes/v20261210.md)).
 ## v20261204 — 2026-12-04
 
 - `95-firstboot-resize`: grow root partition and ext4 to the whole disk on first boot.
-- Release: `openwrt-25.12.4-x86_64-clone-20261204.img.gz` + `.sha256` (clone image with auto-expansion).
+- Release: `openwrt-25.12.4-x86_64-clone-20261204.img.gz` + `.sha256` (reference-router disk image with auto-expansion; asset name from before the rename to openwrt-x86-kira).
 
 ## v20261129 — 2026-11-29
 
-- First clone image of the source router (OpenWrt 25.12.4, UEFI, ext4) and README.
+- First disk image of the reference router (OpenWrt 25.12.4, UEFI, ext4) and README.
