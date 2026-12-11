@@ -30,6 +30,7 @@ jsonfilter
 parted
 partx-utils
 resize2fs
+losetup
 blkid
 lsblk
 kmod-nvme

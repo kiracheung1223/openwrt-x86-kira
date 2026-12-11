@@ -30,6 +30,7 @@ echo "R_PEERDNS=$(uci -q get network.wan.peerdns)"
 echo "R_WANDNS=$(uci -q get network.wan.dns)"
 echo "R_OCLASH=$(uci -q get openclash.config.enable)"
 echo "R_LAN=$(uci -q get network.lan.ipaddr)"
+echo "R_ROOTKB=$(df -k / | awk 'NR==2 {print $2}')"
 df -h / | tail -n 1
 for f in /root/firstboot-*.log; do echo "--- $f"; tail -n 5 "$f"; done
 """
@@ -67,16 +68,24 @@ def main():
     out = None
     try:
         boots = 0
+        console_seen = False
         while out is None:
-            i = child.expect([CONSOLE, r"Kernel panic", pexpect.EOF, pexpect.TIMEOUT])
-            if i != 0:
-                sys.exit(f"FAIL: {['', 'kernel panic', 'QEMU exited', 'no console marker before timeout'][i]}")
+            if not console_seen:
+                i = child.expect([CONSOLE, r"Kernel panic", pexpect.EOF, pexpect.TIMEOUT])
+                if i != 0:
+                    sys.exit(f"FAIL: {['', 'kernel panic', 'QEMU exited', 'no console marker before timeout'][i]}")
+            console_seen = False
             boots += 1
             if boots > 3:
                 sys.exit("FAIL: rebooting in a loop")
             print(f"boot-test: console up (boot {boots})", flush=True)
             child.sendline("")
-            if child.expect([PROMPT, pexpect.TIMEOUT], timeout=60) != 0:
+            i = child.expect([PROMPT, CONSOLE, pexpect.EOF, pexpect.TIMEOUT], timeout=90)
+            if i == 1:
+                # rebooted (first-boot resize) before the shell came up
+                console_seen = True
+                continue
+            if i != 0:
                 sys.exit("FAIL: no shell prompt on the serial console")
             # kernel messages on the console would break the result lines
             child.sendline("dmesg -n 1; cat > /tmp/boottest.sh <<'EOF'")
@@ -88,22 +97,10 @@ def main():
             if i == 0:
                 out = child.before
             elif i == 1:
-                # first-boot partition resize may reboot once; the marker is already consumed, so handle it here
                 print("boot-test: rebooted during first boot (partition resize), following it", flush=True)
-                child.sendline("")
-                if child.expect([PROMPT, pexpect.TIMEOUT], timeout=60) != 0:
-                    sys.exit("FAIL: no shell prompt after the reboot")
-                child.sendline("dmesg -n 1; cat > /tmp/boottest.sh <<'EOF'")
-                for line in CHECKS.strip().splitlines():
-                    child.sendline(line)
-                child.sendline("EOF")
-                child.sendline('sh /tmp/boottest.sh; echo __BOOT""TEST_END__')
-                if child.expect([END, pexpect.EOF, pexpect.TIMEOUT], timeout=check_timeout) != 0:
-                    sys.exit("FAIL: checks did not finish after the reboot")
-                out = child.before
+                console_seen = True
             else:
-                sys.exit(f"FAIL: checks did not finish ({'QEMU exited' if i == 2 else f'timeout {check_timeout}s'})")
-    finally:
+                sys.exit(f"FAIL: checks did not finish ({'QEMU exited' if i == 2 else f'timeout {check_timeout}s'})")    finally:
         child.terminate(force=True)
         log.close()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -125,6 +122,8 @@ def main():
         errors.append(f"OpenClash enable={res.get('R_OCLASH')!r} (expected installed and disabled)")
     if not res.get("R_LAN", "").startswith("192.168.5.1"):
         errors.append(f"LAN address {res.get('R_LAN')!r}")
+    if int(res.get("R_ROOTKB") or 0) < 2 * 1024 * 1024:
+        errors.append(f"root filesystem not grown to the 4 GB disk: {res.get('R_ROOTKB')} KiB")
     if errors:
         sys.exit("FAIL: " + "; ".join(errors))
     print(f"PASS: {a.firmware} boot test", flush=True)

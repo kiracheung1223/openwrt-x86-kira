@@ -90,6 +90,26 @@ else
 fi
 
 # 5. grow ext4 online (a no-op when it already fills the partition)
-run resize2fs "/dev/$PART" || retry "resize2fs failed"
+if ! run resize2fs "/dev/$PART"; then
+	# OpenWrt's ext4 rootfs often refuses an online grow ("Invalid argument While checking for on-line resizing
+	# support"). Same fallback as the OpenWrt wiki's expand_root: grow it through a loop device, which resize2fs
+	# treats as unmounted, then reboot straight away so the mounted copy picks up the new size.
+	FSSTATE=/etc/firstboot-resize.loop
+	[ -e "$FSSTATE" ] && { rm -f "$FSSTATE"; give_up "resize2fs failed again after the loop-device grow; root keeps its image size"; }
+	command -v losetup >/dev/null 2>&1 || give_up "online resize2fs failed and losetup is missing; root keeps its image size"
+	LOOP=$(losetup -f) || give_up "no free loop device"
+	run losetup "$LOOP" "/dev/$PART" || give_up "losetup $LOOP /dev/$PART failed"
+	touch "$FSSTATE"; sync
+	if run resize2fs -f "$LOOP"; then
+		losetup -d "$LOOP"
+		log "grown through $LOOP; rebooting to use the new size"
+		sync
+		reboot
+		exit 1
+	fi
+	losetup -d "$LOOP"; rm -f "$FSSTATE"
+	give_up "resize2fs through $LOOP failed too; root keeps its image size"
+fi
+rm -f /etc/firstboot-resize.loop
 log "$(df -h / | tail -n1)"
 done_ok "root is /dev/$PART, $((PSIZE / 2048)) MiB"
