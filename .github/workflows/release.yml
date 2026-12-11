@@ -83,7 +83,16 @@ jobs:
           qemu-img resize -f raw test/combined.img 4G
           python3 .github/scripts/boot-test.py test/combined.img --firmware bios --log test/serial-bios.log
 
-      - name: Serial logs and images (artifact)
+      - name: Serial logs (artifact)
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: serial-logs-${{ env.TAG || github.sha }}
+          path: test/serial-*.log
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Images (artifact)
         if: always()
         uses: actions/upload-artifact@v5
         with:

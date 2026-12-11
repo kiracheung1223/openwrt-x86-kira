@@ -20,8 +20,10 @@ PROMPT = r"root@[^:\r\n]+:[^#\r\n]*# "
 END = "__BOOTTEST_END__"
 
 CHECKS = r"""
-sleep 5; n=0; while ps w | grep -v grep | grep -q 'rc.common .* boot'; do n=$((n+1)); [ $n -gt 150 ] && break; sleep 2; done
-n=0; while [ -n "$(ls /etc/uci-defaults 2>/dev/null)" ] && [ $n -lt 150 ]; do n=$((n+1)); sleep 2; done
+sleep 5; n=0; while ps w | grep -v grep | grep -q 'rc.common .* boot'; do n=$((n+1)); [ $n -gt 120 ] && break; sleep 2; done
+echo "R_STILL=$(ps w | grep 'rc.common .* boot' | grep -v grep | sed 's/.*rc.common //' | tr '\n' ';')"
+echo "R_UPTIME=$(cut -d' ' -f1 /proc/uptime)"
+n=0; while [ -n "$(ls /etc/uci-defaults 2>/dev/null)" ] && [ $n -lt 90 ]; do n=$((n+1)); sleep 2; done
 echo "R_RELEASE=$(. /etc/openwrt_release; echo $DISTRIB_DESCRIPTION)"
 echo "R_PENDING=$(ls /etc/uci-defaults 2>/dev/null | tr '\n' ' ')"
 echo "R_PEERDNS=$(uci -q get network.wan.peerdns)"
@@ -43,6 +45,7 @@ def main():
 
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     timeout = a.timeout or (300 if kvm else 1500)
+    check_timeout = timeout + 600
     cmd = ["qemu-system-x86_64", "-m", "1024", "-smp", "2", "-nographic", "-serial", "mon:stdio",
            "-drive", f"file={a.image},format=raw,if=virtio",
            "-netdev", "user,id=wan", "-device", "virtio-net-pci,netdev=wan",
@@ -81,7 +84,7 @@ def main():
                 child.sendline(line)
             child.sendline("EOF")
             child.sendline('sh /tmp/boottest.sh; echo __BOOT""TEST_END__')
-            i = child.expect([END, CONSOLE, pexpect.EOF, pexpect.TIMEOUT])
+            i = child.expect([END, CONSOLE, pexpect.EOF, pexpect.TIMEOUT], timeout=check_timeout)
             if i == 0:
                 out = child.before
             elif i == 1:
@@ -95,11 +98,11 @@ def main():
                     child.sendline(line)
                 child.sendline("EOF")
                 child.sendline('sh /tmp/boottest.sh; echo __BOOT""TEST_END__')
-                if child.expect([END, pexpect.EOF, pexpect.TIMEOUT]) != 0:
+                if child.expect([END, pexpect.EOF, pexpect.TIMEOUT], timeout=check_timeout) != 0:
                     sys.exit("FAIL: checks did not finish after the reboot")
                 out = child.before
             else:
-                sys.exit("FAIL: checks did not finish")
+                sys.exit(f"FAIL: checks did not finish ({'QEMU exited' if i == 2 else f'timeout {check_timeout}s'})")
     finally:
         child.terminate(force=True)
         log.close()
@@ -127,5 +130,22 @@ def main():
     print(f"PASS: {a.firmware} boot test", flush=True)
 
 
+def show_log_tail(path, n=120):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    print(f"----- last {n} lines of {path} -----", flush=True)
+    print("\n".join(lines[-n:]), flush=True)
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit as e:
+        if e.code not in (None, 0):
+            print(e.code, flush=True)
+            show_log_tail(sys.argv[sys.argv.index("--log") + 1])
+            sys.exit(1)
+        raise
