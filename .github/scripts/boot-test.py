@@ -100,7 +100,8 @@ def main():
                 print("boot-test: rebooted during first boot (partition resize), following it", flush=True)
                 console_seen = True
             else:
-                sys.exit(f"FAIL: checks did not finish ({'QEMU exited' if i == 2 else f'timeout {check_timeout}s'})")    finally:
+                sys.exit(f"FAIL: checks did not finish ({'QEMU exited' if i == 2 else f'timeout {check_timeout}s'})")
+    finally:
         child.terminate(force=True)
         log.close()
         shutil.rmtree(tmp, ignore_errors=True)
