@@ -17,6 +17,10 @@ Maintenance and DNS updates from the reference router (deployed there on 2026-12
   `BOOT_WAN_INTERVAL`, `LAN_CONFLICT_FALLBACK`, `GEO_CATCHUP_DAYS`, `WAN_IFACE`/`LAN_IFACE`.
 - `98-system-defaults`: `wan`/`wan6` `peerdns=0` with `dns 223.5.5.5 119.29.29.29`, so the upstream's DNS is never
   used and dnsmasq has a fixed fallback while OpenClash is off or reverted.
+- `95-firstboot-resize`: when the online `resize2fs` of the mounted root fails ("Invalid argument While checking for
+  on-line resizing support", seen in the CI boot test), the root filesystem is grown through a loop device and the
+  router reboots once, as in the OpenWrt wiki's expand_root; a second failure gives up and keeps the image size.
+  New package `losetup`.
 - README: what `install.sh` installs (health check, post-boot check, AI fail-closed guard, `oc-sub-update`, geo
   update and weekly reboot with their skip rules) and the WAN DNS default.
 
