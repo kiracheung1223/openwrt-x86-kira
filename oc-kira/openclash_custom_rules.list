@@ -17,6 +17,10 @@ rule-providers:
 ##      - 'DOMAIN-SUFFIX,google.com'
 
 rules:
+## Steam 登录必须走代理。steamcommunity.com 在国内会被 SNI 重置；商店/社区/API 都在这两个后缀下。
+## 下载 CDN（steamcontent.com 等）不在这里，仍可直连。组名是 oc-kira 的 OCK_US_GROUP。
+- DOMAIN-SUFFIX,steamcommunity.com,🇺🇸 美国自动
+- DOMAIN-SUFFIX,steampowered.com,🇺🇸 美国自动
 ##小红书及其CDN直连（订阅规则缺 xhscdn.net 视频CDN）
 - DOMAIN-SUFFIX,xiaohongshu.com,DIRECT
 - DOMAIN-SUFFIX,xhscdn.com,DIRECT
