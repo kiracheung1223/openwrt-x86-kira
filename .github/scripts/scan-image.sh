@@ -40,8 +40,8 @@ for img in "$@"; do
 	for f in dropbear_rsa_host_key dropbear_ed25519_host_key; do
 		if sudo test -e "$mnt/etc/dropbear/$f"; then bad host-key "/etc/dropbear/$f baked into the image"; fi
 	done
-	# the reference site's hosts: LAN clients (192.168.5.2-254) and the upstream network (192.168.100.x);
-	# PERSONAL_IP_RE (repo variable) adds more, e.g. a public address
+	# private addresses that must not be baked in: 192.168.5.2-254 (only the LAN address 192.168.5.1 is allowed)
+	# and 192.168.100.x; PERSONAL_IP_RE (repo variable) adds more, e.g. a public address
 	re='\b192\.168\.5\.([2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])\b|\b192\.168\.100\.[0-9]{1,3}\b'
 	[ -n "${PERSONAL_IP_RE:-}" ] && re="$re|$PERSONAL_IP_RE"
 	hits=$(sudo grep -rIohE "$re" "$mnt/etc/config" "$mnt/etc/uci-defaults" "$mnt/root" "$mnt/usr/share/oc-kira" 2>/dev/null | sort -u || true)
